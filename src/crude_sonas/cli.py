@@ -794,8 +794,8 @@ def event_create_enquiry(
 ):
     """Create an enquiry (eventCreateEnquiry); prints the new event id.
 
-    The doc is flat: venueId, type, email/firstname/lastname[/telephone] of the
-    main customer, and enquiryData ("date" = when the enquiry was made, filled in
+    The doc is flat: venueId, type, the main customer's email, firstname, lastname
+    and optional telephone, and enquiryData ("date" = when the enquiry was made, filled in
     automatically; "dateDesired" is free text). The event itself has no date until
     hold-date or change-date sets one, so a fresh enquiry does not appear in
     `event list` (which reads by date range).

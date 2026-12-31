@@ -74,9 +74,9 @@ def auth(
 ):
     """Consent once as the Google account that manages the business; writes the token file.
 
-    Needs `client_id` and `client_secret` of a Desktop-app OAuth client under
-    [business-profile], in a Cloud project granted Business Profile API access
-    with the Account Management, Business Information and Google My Business
+    Needs `client_id` and `client_secret` of a Desktop-app OAuth client in the
+    config's business-profile section, from a Cloud project granted Business Profile
+    API access with the Account Management, Business Information and Google My Business
     APIs enabled, its consent screen published (in Testing, refresh tokens
     expire after seven days). A working token file copied into place serves
     instead of this command.

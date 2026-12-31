@@ -30,7 +30,7 @@ COMMAND_NAME = "crude"
 VERSION_HELP = "Show the crude version and exit."
 
 ACCOUNT_HELP = (
-    "Select a named account from this site's config (a [site.<name>] subtable); "
+    "Select a named account from this site's config (its <site>.<name> subtable); "
     "omit for the site's default account."
 )
 
