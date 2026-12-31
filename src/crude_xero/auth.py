@@ -9,11 +9,11 @@ consent runs the confidential web-app flow, the token endpoint authenticated
 over HTTP Basic: this is how crude rides a Web-app registration's existing
 organisation connection, which Xero's cap on uncertified-app connections can
 make the only seat available (see docs/xero.md). The refresh token rotates on
-every refresh (single-use) and dies after 60 days idle, and there is no password
-to silently re-login, so the rotating token is persisted to a durable,
-account-keyed JSON side file under the XDG state dir, written atomically under an
-flock, and left intact on a failed refresh. Expiry is stored as epoch seconds, never a
-naive datetime.
+every refresh and dies after 60 days idle, or 30 minutes after its use, and there
+is no password to silently re-login, so the rotating token is persisted to a
+durable, account-keyed JSON side file under the XDG state dir, written atomically
+under an flock, and left intact on a failed refresh. Expiry is stored as epoch
+seconds, never a naive datetime.
 """
 
 from __future__ import annotations
@@ -253,8 +253,9 @@ def save_tokens(account, tokens) -> None:
     A file that cannot be written ends the command with one line naming it.
     After a refresh that would lose the rotated refresh token, which is in
     memory only, so ``XeroSession._refresh`` saves the tokens it holds before it
-    spends them. A disk that fills between the two saves still loses it; whether
-    to finish the command on the in-memory token then is open.
+    spends them. A disk that fills between the two saves still loses it; a later
+    command can then refresh from the stored token for the 30 minutes Xero goes
+    on accepting it (docs/xero.md §2).
     """
     write_or_exit(token_store_path(account), json.dumps(tokens, indent=2))
 

@@ -97,15 +97,15 @@ class XeroSession:
         """Rotate the token under the file lock, never clobbering on failure.
 
         Re-reads the side file first: if another process already rotated to a
-        still-valid token, adopt it instead of refreshing again (the rotated
-        refresh token is single-use). Otherwise refresh; on success persist and
+        still-valid token, adopt it instead of refreshing again (the refresh
+        token held here is spent). Otherwise refresh; on success persist and
         update in memory, on failure leave the stored token untouched.
 
-        The request spends the held refresh token and the reply carries its only
-        successor, so the held tokens are saved first: that write takes the same
-        path as the one after the reply, and whatever would stop that one (a
-        read-only directory, a full disk) ends the command here, with the held
-        token still good.
+        The request spends the held refresh token, which Xero accepts for 30
+        minutes more, and the reply carries its only successor. So the held tokens
+        are saved first: that write takes the same path as the one after the
+        reply, and whatever would stop that one (a read-only directory, a full
+        disk) ends the command here, with the held token unspent.
         """
         from crude_xero import auth
         with auth.token_lock(self.account):
