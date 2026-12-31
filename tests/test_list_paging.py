@@ -434,7 +434,7 @@ def catalog(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     fake = FakeSonas()
     app = sonas(monkeypatch, [
-        {"_id": f"S{i:03d}", "description": "florist" if i == 119 else "caterer"}
+        {"_id": f"S{i:03d}", "contactData": {"companyName": "florist" if i == 119 else "caterer"}}
         for i in range(120)], fake)
     return SimpleNamespace(app=app, fake=fake)
 
@@ -453,20 +453,25 @@ def test_sonas_limit_reaches_past_the_servers_page_of_100(catalog, capsys):
     assert len(_json(capsys, catalog.app, "supplier", "list", "--limit", "110")) == 110
 
 
-def test_sonas_event_ids_end_when_the_server_ignores_skip(catalog):
+def test_sonas_list_goes_on_past_a_short_page_while_more_are_counted(catalog, capsys):
+    catalog.fake.ID_CAP = 40
+    assert len(_json(capsys, catalog.app, "supplier", "list", "--all")) == 120
+
+
+def test_sonas_event_ids_are_an_error_when_the_server_ignores_skip(catalog):
     from crude_sonas.client import SonasClient
 
     fake = catalog.fake
     fake.collections["events"] = {f"E{i:03d}": {"status": 0} for i in range(250)}
     honest = fake.pub_tabular_getInfo
 
-    def ignores_skip(table, selector, sort, _skip, limit, search):
+    def ignores_skip(table, selector, sort, _skip, *rest):
         assert len(fake.subs("tabular_getInfo")) < 20, "the walk does not end"
-        return honest(table, selector, sort, 0, limit, search)
+        return honest(table, selector, sort, 0, *rest)
 
     fake.pub_tabular_getInfo = ignores_skip
-    ids, count = SonasClient("a@example.com", "d" * 64).event_ids_matching({})
-    assert (len(ids), count) == (100, 250)
+    with pytest.raises(RuntimeError, match="sent ones it had sent before"):
+        SonasClient("a@example.com", "d" * 64).event_ids_matching({})
 
 
 # ---- Clover's incremental sync ------------------------------------------------

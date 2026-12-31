@@ -12,7 +12,9 @@ that surface can be built from this document alone.
 Epistemic markers used below: **[live]** = exercised against the real account and
 confirmed; **[bundle]** = arg keys read from the minified client code, never run;
 **[chunk]** = payload schema decoded statically from the dynamic-import chunk's
-validators (§6.4), never run.
+validators (§6.4), never run; **[app 4.66.3]** = read on 2026-12-31 in the code the
+web app of that version serves to every visitor. That shows what the web app sends
+and what it is defined to accept, not what the server answered.
 
 ---
 
@@ -56,17 +58,18 @@ Out of scope (§8): reviews, platform-contracts, workflows, forms, `document add
   server replies `{"msg":"connected","session":"..."}`.
 - **Heartbeats**: server sends `{"msg":"ping","id":...}`; reply `{"msg":"pong","id":...}`.
 - **Client version**: right after `connected`, before login, the web app calls the
-  not-logged-in method `setClientVersion` with `[{"version": "<v>"}]` and repeats it on
-  every reconnect **[observed in the web app's frames, 2026-11-23]**. `<v>` is
-  `Meteor.settings.public.version`, published on the index page as `PUBLIC_SETTINGS.version`
-  in `__meteor_runtime_config__` (4.64.2 on 2026-11-23). Every `PermissionMethod` carries
-  `hasMatchingVersionMixin`, which refuses a call with `<method>.outdatedClient` when the
-  connection's client version differs from the server's **[read from the shipped client
-  code; that `setClientVersion` stores the version on the connection is inferred]**.
+  method `setClientVersion`, which needs no login, with `[{"version": "<v>"}]`, and
+  repeats it on every reconnect **[observed in the web app's frames, 2026-11-23; app
+  4.66.3]**. `<v>` is `Meteor.settings.public.version`, published on the index page as
+  `PUBLIC_SETTINGS.version` in `__meteor_runtime_config__` (4.64.2 on 2026-11-23, 4.66.3
+  on 2026-12-31). Every `PermissionMethod` carries `hasMatchingVersionMixin`, which refuses
+  a call with `<method>.outdatedClient` when `this.connection.clientVersion` is not that
+  version **[app 4.66.3; that `setClientVersion` is what sets it is inferred]**.
   Subscriptions and the accounts login method are unaffected. `ddp_connect` does as the
   web app does: it reads the version off the index page and declares it right after
   `connected`. When that fails a read goes on without it, and a write that is then
-  refused gives the reason. Untested against the live server (§11).
+  refused gives the reason. Reading the version off the page is **[live]**; declaring it
+  is untested from crude (§11).
 - **Rate limit**: method calls beyond roughly two a second are refused with
   `too-many-requests` ("You must wait N seconds") **[reported from a bulk run in the
   web app, 2026-11]**. Meteor's limiter refuses a call before it runs and gives the wait
@@ -174,30 +177,46 @@ login token. crude auto-discovers `tenantId` from the logged-in user record
   with two EJSON dates. Some publications ship sparse field sets; pass a Mongo
   **projection object** where the pub accepts one (a projection passed as a *list*
   fails with `Match failed`).
-- **The aldeed:tabular two-step** drives every list view (`*List`, etc.):
-  1. `tabular_getInfo(tableName, selector, sort, skip, limit, searchTerm)` →
+- **The aldeed:tabular two-step** drives every list view (`*List`, etc.), and crude
+  sends what the web app sends **[app 4.66.3]**:
+  1. `tabular_getInfo(tableName, selector, sort, skip, limit, searchTerm, refreshKey)` →
      publishes one doc into `tabular_records` with `{ids:[...], recordsTotal,
      recordsFiltered}`. It answers at most 100 ids however many `limit` asks for, so
-     a longer list is walked by `skip`.
-  2. Subscribe to that table's **data pub** with the ids to receive the
-     documents. Tables that define no custom data pub are served by
-     aldeed:tabular's built-in `tabular_genericPub(tableName, ids, projection)`
-     **[live]** (confirmed for all eight catalog tables; the table-to-collection
-     map is in §6.4); try it first. Some tables have a custom pub (e.g.
-     `activitiesWithExtra` for `SystemActivities`). Signature varies; try, in
-     order, `[tableName, ids, proj]`, `[ids, proj]`, `[tableName, ids]`, `[ids]`
-     until the collection fills.
+     a longer list is walked by `skip`. The app sends null for no search, and
+     `refreshKey` is its own counter, 0 at first.
+  2. While that subscription stands, the table's **data pub**, called with
+     `(tableName, ids, fields, selector)`: the ids of step 1, `{field: 1}` for each
+     field the table is defined with, and the selector of step 1 again. It sends the
+     documents, with those fields. A table that names no pub of its own is served by
+     aldeed:tabular's `tabular_genericPub`; the others name theirs in their definition,
+     such as `usersWithLastLogin` for `UserList` and `eventsComposite` for `EventList`.
+     The app calls all of them the same way.
+  - A field is the part of a column's `data` before the first dot, or one of the
+    table's `extraFields`. The definitions are in the app's script (§6.4): look for
+    `name:"<Table>"`.
+  - The package is Sonas's own version of aldeed:tabular. In the public ones, 2.1.2 to
+    3.0.0, `tabular_getInfo` takes no `refreshKey` and `tabular_genericPub` no selector
+    **[read from the package's source]**, so that source does not settle what Sonas's
+    server does with them.
+  - **The counts are not totals.** A table defined with `skipCount` (`EventList`,
+    `EnquiriesList`, `UserList`, `TransactionList`, `FinancialRecordsList`,
+    `ReviewList` and fourteen more) is not counted: `recordsTotal` and
+    `recordsFiltered` both give the rows up to the end of the page, and one more while
+    others follow **[read from the package's source, 2.2.2-rc and 3.0; 2.1 adds the one
+    always]**. For the other tables both are the count of the selector's rows. So crude
+    walks an uncounted table (`client.UNCOUNTED`) to a page that brings nothing, and
+    any other to a short page that reaches the count. A full page of ids it already has
+    ends the command with an error, since the ids so far would read as all of them.
+  - **A table can narrow the selector it is sent.** `EventList` merges it over
+    `{status: {$in: [1, 2, 5, 6]}}`, the booked and cancelled events, so a selector that
+    names no `status` leaves out every enquiry, date-held event and exhausted lead.
+    `TemplatesList` and `UserList` add the tenant and what the account may see.
   - **Coming restriction.** aldeed:tabular 2.1.4, 2.2.2-rc.4 and 3.0.0-rc.8, all of
     2026-12-27, let a client's selector and sort name only fields the table is
-    defined with, and answer any other with the error `tabular-not-allowed`; from the
-    releases just before, `tabular_genericPub` serves only tables with no pub of
-    their own, and only the table's own fields **[read from the package's changelog
-    and source; no sign yet that Sonas runs one of these]**. Once it does, `event
-    leads` works only if `EventList` is defined with `enquiryData`.
-  - `tabular_getInfo`'s `recordsTotal` is the count for the table's **default
-    selector**, not the resource total (e.g. `EventList` defaults to upcoming and
-    reports far fewer than `eventsByDateRange` over a wide range). For true counts,
-    use the underlying data pub with a wide selector.
+    defined with, and answer any other with the error `tabular-not-allowed` **[read from
+    the package's changelog and source; no sign yet that Sonas runs one of these]**. The
+    selectors crude sends stay allowed: `EventList` is defined with `status` and
+    `enquiryData`, and the others are sent empty.
 - **Unsub discipline.** Meteor dedupes identical `(name, params)` subscriptions per
   connection: re-subscribing after locally clearing the store returns nothing.
   `ddp_unsub(sid)` after collecting, so a later identical read (e.g.
@@ -277,12 +296,13 @@ Status moves that leave date-holding clear `date` (3→0 releases the held date,
 exhaust clears it too); `eventsByDateRange` only returns dated events, so a
 date-less enquiry is invisible to `event list`. Find it via the `EventList`
 tabular read with an explicit `status` selector (e.g. `{status: {$in: [0..7]},
-"customers.firstname": ...}`), which overrides the table's default filter.
+"customers.firstname": ...}`), which overrides the table's default filter (§5).
 
 General update (write): `eventUpdateGeneralSection({modifier, eventId})` **[live]**
 (Mongo modifier, e.g. `{$set:{name:...}}`; `event set-source` sends
-`{$set: {"enquiryData.sourceId": <categoryId>}}`, which works from the web app's own
-connection and has not been run from crude), `eventUpdateCosts({eventId, doc})`,
+`{$set: {"enquiryData.sourceId": <categoryId>}}`, a key of the schema the method checks
+it against **[app 4.66.3]**, which works from the web app's own connection and has not
+been run from crude), `eventUpdateCosts({eventId, doc})`,
 `eventUpdateWedding({eventMod, eventId, guestModifiers})`,
 `eventUpdateCeremonyNotes({eventId, notes})`, `eventUpdateBrandingSection({eventId, doc})`,
 `eventSetSectionStatus({eventId, sectionId, status})`, `eventRecalcAggregatedData({eventId})`.
@@ -523,9 +543,8 @@ Calendar plumbing: `tenantUpdateCalendars({modifier})`,
 
 Enquiry option lists (enquiry source, "heard about us", reason-not-booked) are
 tag-partitioned entries in the shared `Categories` collection, read via the
-`categories(tenantId)` pub **[live]** (collection `categories`; the
-`CategoriesList` tabular table's generic data pub does *not* deliver these
-docs, so `SonasClient.read_categories` uses this pub). CRUD via
+`categories(tenantId)` pub **[live]** (collection `categories`), which sends them all
+at once. `category list` and `get` read it too, not the `CategoriesList` table. CRUD via
 `categoryAddTag({categoryTag, name})`,
 `categoryUpdateTag({categoryId, newName})`, `categoryDeleteTag({categoryId})`,
 `categoryRestoreTag({categoryId})`, `categoryMergeTag({srcId, destId})`,
@@ -534,14 +553,13 @@ docs, so `SonasClient.read_categories` uses this pub). CRUD via
 
 Leads by source: `event leads` counts enquiries whose `enquiryData.sourceId` is
 a given `enquiry_source` category (resolved from its name), by enquiry date
-(`enquiryData.date`, not the wedding date). It drives the `EventList` tabular
-`recordsFiltered` (§5) with the selector `{status, enquiryData.sourceId,
-enquiryData.date}`, so it reaches the date-less fresh enquiries `event list` cannot
-(§6.1). `status` names all eight statuses when `--status` does not narrow them:
-a selector without one is held to the table's upcoming events, which is how the
-count came out at 2 of 332 up to 1.8.1. This is
-the read-only substitute for the unexposed `reportGenerate` `SalesFunnel`/
-`EventMarketing` reports below.
+(`enquiryData.date`, not the wedding date). It counts the ids of the `EventList` table
+(§5) under the selector `{status, enquiryData.sourceId, enquiryData.date}`, so it
+reaches the date-less fresh enquiries `event list` cannot (§6.1). `status` names all
+eight statuses when `--status` does not narrow them: a selector without one is held to
+booked and cancelled events, which is how the count came out at 2 of 332 up to 1.8.1.
+This is the read-only substitute for the unexposed `reportGenerate`
+`SalesFunnel`/`EventMarketing` reports below.
 
 Web-intake forms: `createTenantExternalForm`, `updateTenantExternalForm({formId, doc})`,
 `cloneTenantExternalForm({formId})`, `deleteTenantExternalForm({formId})`.
@@ -555,38 +573,41 @@ with its `queryLines`) drive `report list`/`get`; `reports(venueId)` (pub);
 
 ### 6.4 Catalog & config (T3)
 
-The eight catalog tables behind `crude-sonas <resource> list|get` are all served
-by `tabular_genericPub` **[live]**, signature `[tableName, ids, projection]`,
-delivering into these collections:
+`crude-sonas <resource> list` reads the list page the web app has for it (§5), and
+`get` the publication behind the page of one record, which takes the record's id and
+sends the document whole **[app 4.66.3]**. The fields a list carries are in
+`client.TABLES`.
 
-| table | collection | | table | collection |
+| resource | table | data pub | collection | one record |
 |---|---|---|---|---|
-| `SuppliersList` | `suppliers` | | `TemplatesList` | `templates` |
-| `ServiceList` | `services` | | `CategoriesList` | `categories` |
-| `DrinksList` | `drinks` | | `VenueList` | `venues` |
-| `PackageList` | `price-lists` | | `UserList` | `users` |
+| `supplier` | `SuppliersList` | `tabular_genericPub` | `suppliers` | `supplier` |
+| `service` | `ServiceList` | `tabular_genericPub` | `services` | `service` |
+| `drinks-package` | `DrinksList` | `tabular_genericPub` | `drinks` | `drink` |
+| `package` | `PackageList` | `tabular_genericPub` | `price-lists` | `package` |
+| `template` | `TemplatesList` | `tabular_genericPub` | `templates` | `emailTemplate` |
+| `venue` | `VenueList` | `tabular_genericPub` | `venues` | `venue` |
+| `user` | `UserList` | `usersWithLastLogin` | `users` | `user` |
 
-**Broken since mid-2026.** Counts and ids arrive and `tabular_genericPub` delivers no
-document: seen for `CategoriesList` (2026-07-24) and `PackageList`, `ServiceList` and
-`DrinksList` (2026-08-15); the other four are untried. The cause is open, and the
-warning crude prints tells the two candidates apart:
+`category` reads the `categories(tenantId)` publication for both (§6.3).
 
-- "accepted the request and published nothing": the package's generic pub does this,
-  with no error, when a table's `allow` or `allowFields` turns down the fields asked
-  for **[read from the package's source]**. crude asks with an empty projection, which
-  means every field; the web app always names the table's own. The fix would be to
-  name them too.
-- "refused every form of the request": the pub is gone or has a new signature. The
-  tables then have a data pub of their own, whose name is in the table's definition in
-  the dynamic-import chunk (below).
+From July 2026 up to 1.8.1 these lists came back empty: the ids arrived and no
+document did (`CategoriesList` 2026-07-24; `PackageList`, `ServiceList` and
+`DrinksList` 2026-08-15; the other four were not tried). crude gave the data pub at
+most three arguments, with a field list naming nothing, and asked `tabular_genericPub`
+for the users as well. The web app gives it four and names the fields. What the server
+answered crude was not recorded, so which of these it minds is not known. crude now
+sends the web app's request, and warns with the server's reason when a record does not
+arrive; it has not been run against the server (§11).
 
-All eight declare `searching: false` in their tabular definitions and ignore
-`tabular_getInfo`'s searchTerm (confirmed live: counts stay unfiltered; on
-`EventList` the same term does change the counts), so crude's `--search`
-reads every row and filters them client-side. `get <id>` is the same two-step with
-selector `{_id: ...}`; pass the collection name explicitly, since the
-new-docs-only auto-detect misses documents already in the store (the
-logged-in user's own `users` doc).
+The tables declare `searching: false` and ignore `tabular_getInfo`'s searchTerm
+(confirmed live: counts stay unfiltered; on `EventList` the same term does change the
+counts), so crude's `--search` reads every row and filters them client-side, over the
+fields a list carries.
+
+The server does not send again what the connection already holds, and that is the
+logged-in user's own `users` doc from the login on. So `read_by_id` takes documents from
+the store, not only from what is newly sent, and says whether anything was sent at all:
+without that, a publication that answers nothing would seem to deliver this one user.
 
 `template` is the one catalog resource with a write verb. `template edit`
 (`templateUpdate({templateId, modifier})` **[live]**) applies a Mongo modifier
@@ -608,42 +629,35 @@ type-8 policies).
 
 Tables with no crude-sonas verbs: `FormsList`, `UserRoleList`, `TransactionList`
 (`transactionsWithEventDate`), `FinancialRecordsList` (`financialRecordsWithEventDate`),
-`Inbox` (`messagesWithExtra`), `ReviewList`, `WorkflowsList`, `AuditLogList`
-(`auditLogComposite`, collection `audit-logs`). For these, reach for
-`tabular_genericPub` first (§5); hunt for a custom pub only if it delivers
-nothing. Per-table data-pub definitions are not minable from the static bundle:
-the `<hash>.js?meteor_js_resource=true` script named in the page source is only
-Meteor's loader/vendor layer (~1.3 MB **[live]**), and table, method, and schema
-definitions arrive in dynamic-import modules at runtime.
+`Inbox` (`messagesWithExtra`), `ReviewList` (`reviewsComposite`), `WorkflowsList`
+(`workflowsExtraInfo`), `AuditLogList` (`auditLogComposite`, collection `audit-logs`).
+To read one, add its definition to `client.TABLES`.
 
-Those dynamic modules are themselves plain unauthenticated
-`<hash>.js?meteor_js_resource=true` URLs **[live]**; one ~15 MB chunk carries
-the method validators and the SimpleSchema definitions. To get its hash, load
-the app in a browser (login not required for the chunk to be listed) and read
-the loaded-script URLs (CDP `Debugger.scriptParsed`, or DevTools → Sources),
-then curl the chunk and grep it: `name:"<method>",validate` shows a method's
-`validate()` body; `<Name>Schema` definitions resolve the composed `doc`
-shapes (this is how `eventCreateEnquiry`'s doc was decoded, §6.1). Prefer this
-over live iteration for any schema-validated method: those return opaque 500s,
-not Match errors. For plain `check()` methods, the live DDP error does name
-the failing Match. Watching the real call in the logged-in browser's DevTools
-(Network → WS frames) remains the route for observing side effects.
+**Where the definitions are.** The index page names one script of Sonas's,
+`/<hash>.js?meteor_js_resource=true`, a plain unauthenticated URL. It holds the whole
+app: the tables, the method validators, the schemas and the pages with the publications
+they subscribe to (~16 MB **[app 4.66.3]**). `curl` it and grep. On v4.58.6 that script
+was the loader alone (~1.3 MB) and the rest came as a dynamic-import chunk whose
+address only a browser showed (CDP `Debugger.scriptParsed`, or DevTools → Sources),
+which a later release may bring back; this document calls either one the chunk.
 
-Method names live in the dynamic chunk, not the loader: the loader served at the
-page (`<hash>.js?meteor_js_resource=true`, ~1.3 MB) carries the SimpleSchema
-machinery but no method strings, so grepping it for method names returns nothing.
-Get the chunk from a logged-in app instead: drive headless Chromium against the
-shared profile (CDP `--remote-allow-origins=*`), navigate to a route that mounts
-the feature (e.g. `/event/<id>` loads the ~15 MB terms/finance chunk), enumerate
-loaded scripts via `Debugger.scriptParsed` + `Debugger.getScriptSource`, and grep
-the large one. The relay methods read `name:"<method>",validate(e){...}` (the
-validate body picks the doc keys, e.g. `termsCreate` picks
-`name,category,channel,required,type,text,eventId`) and re-export under
-`n.export({<method>:()=>...})`. From a logged-in client the live in-memory list is
-fastest: `Object.keys(Meteor.connection._methodHandlers)`, and a handler's
-`.toString()` is the generic relay stub (validation is server-side; the schema is
-in the chunk, not the stub). `<Name>Schema` field definitions resolve the
-composed `doc` shapes (this is how `eventCreateEnquiry`'s doc was decoded, §6.1).
+- `name:"<Table>"` finds a table: its `pub`, `collection`, `extraFields`, `columns`,
+  `skipCount` and what it does to a selector (`selector`, `changeSelector`).
+- `actionSubscriptions:[` and `subscribe("` find the publications a page reads, with
+  their params.
+- `name:"<method>",validate` finds a method: the `validate()` body picks the keys (e.g.
+  `termsCreate` picks `name,category,channel,required,type,text,eventId`), and it is
+  re-exported under `n.export({<method>:()=>...})`.
+- `<Name>Schema` definitions resolve the composed `doc` shapes (this is how
+  `eventCreateEnquiry`'s doc was decoded, §6.1).
+
+Prefer this over live iteration for any schema-validated method: those return opaque
+500s, not Match errors. For plain `check()` methods, the live DDP error does name the
+failing Match. From a logged-in client the live list of methods is
+`Object.keys(Meteor.connection._methodHandlers)`; a handler's `.toString()` is the
+generic relay stub, since validation is server-side. Watching the real call in the
+logged-in browser's DevTools (Network → WS frames) remains the route for observing side
+effects.
 
 ---
 
@@ -746,12 +760,14 @@ upload sidecar, unexplored), reviews, platform-contracts, workflows, forms
 `src/crude_sonas/`:
 - `client.py`: DDP transport (free functions) plus `SonasClient` (session,
   creds, tenant). `read_pub` (subscribe/collect/unsub, with collection
-  auto-detect) and `read_tabular` (the §5 two-step) are the read primitives;
+  auto-detect), `read_by_id` (the same for documents asked for by id), and over it
+  `read_tabular` (the §5 two-step for a table in `TABLES`) and `read_record` (one
+  document), are the read primitives;
   `call(method, *args)` is the write primitive.
 - `auth.py`: `sonas_login` (login plus device-verification guidance) and
   `sonas_resume`.
 - `cli.py`: Typer app, one sub-app per resource over shared command bodies
-  (`_pub_list`, `_tabular_list`, `_do_call`, `_read_data`, `_emit`,
+  (`_pub_list`, `_catalog_list`, `_do_call`, `_read_data`, `_emit`,
   `_emit_record`); the §6.4 catalog sub-apps come from a factory over a spec
   table.
 
@@ -856,6 +872,7 @@ retires them together.
   was found. `event export` reads the whole account with the same status selector
   **[live]**; the leads count itself has not been checked against a source whose
   number of leads is known.
-- T3 catalog reads were live in June 2026 and deliver no rows since (§6.4); the
-  catalog write-method args remain unconfirmed.
-- Tabular data-pub signatures vary per table; use the try-in-order approach in §5.
+- T3 catalog reads were live in June 2026 and delivered no rows from July on. They now
+  send the web app's own requests (§6.4), which have not been run from crude:
+  `crude-sonas package list` shows whether the rows arrive. The catalog write-method
+  args remain unconfirmed.

@@ -10,8 +10,11 @@ client:
   refused with ``too-many-requests`` before it has run, those that connect
   included, until more than the time has passed;
 - ``tabular_getInfo`` publishes the ids and counts of a page, at most 100 ids
-  however many are asked for (§6.1), and ``EventList`` keeps to upcoming events
-  unless the selector names a ``status`` (§5).
+  however many are asked for, and ``EventList`` keeps to booked and cancelled
+  events unless the selector names a ``status`` (§5);
+- the data publication of a table answers the web app's request, and delivers
+  nothing to one of another form; a row carries the fields asked for (§5);
+- a document the client already holds is not sent again, only what it lacks.
 
 Waiting for a message that is not coming moves the fake's own clock, so a drain
 costs a test no time. Every record is made up.
@@ -23,11 +26,30 @@ from collections import deque
 from types import SimpleNamespace
 from urllib.parse import quote
 
-# aldeed:tabular table -> the collection its rows are in (docs/sonas.md §6.4).
-TABLES = {"EventList": "events", "SuppliersList": "suppliers"}
+# Table -> the collection its rows are in, and the publication of one of them
+# (docs/sonas.md §6.4).
+TABLES = {
+    "EventList": ("events", "eventBasicInfo"),
+    "SuppliersList": ("suppliers", "supplier"),
+    "ServiceList": ("services", "service"),
+    "DrinksList": ("drinks", "drink"),
+    "PackageList": ("price-lists", "package"),
+    "TemplatesList": ("templates", "emailTemplate"),
+    "VenueList": ("venues", "venue"),
+    "UserList": ("users", "user"),
+}
+RECORD_PUBS = {pub: collection for collection, pub in TABLES.values()}
+
+# The tables that do not count their rows: they give the rows sent so far, and one
+# more while others follow (§5).
+UNCOUNTED = {"EventList", "UserList"}
+BOOKED_OR_CANCELLED = [1, 2, 5, 6]
+
+
+def rows_so_far(sent, found):
+    return sent + (sent < found)
 
 TENANT = "TENANT"
-NOW_MS = 1_795_651_200_000  # 2026-11-26T00:00:00Z, the fake's today
 
 
 def ms(value):
@@ -72,13 +94,11 @@ class FakeSonas:
         self.inbox = deque()     # messages the client has yet to read
         self.sent = []           # every message the client sent
         self.timeout = 0.0
-        self.published = {}      # sub id -> [(collection, doc id)] to remove on unsub
+        self.uncounted = rows_so_far   # (rows sent, rows found) -> what UNCOUNTED say
+        self.published = {}      # sub id -> [(collection, doc id)] it has published
+        self.held = {}           # (collection, doc id) -> the fields the client holds
         self.collections = {     # collection -> {doc id: fields}
-            "events": {},
-            "categories": {},
-            "activities": {},
-            "suppliers": {},
-        }
+            name: {} for name in [*RECORD_PUBS.values(), "categories", "activities"]}
 
     def install(self, monkeypatch):
         """Put the fake behind crude_sonas.client's websocket and clock."""
@@ -123,6 +143,7 @@ class FakeSonas:
         self.inbox.append(message)
 
     def on_connect(self, _m):
+        self.declared, self.published, self.held = None, {}, {}
         self.say(msg="connected", session="SESSION")
 
     def on_pong(self, _m):
@@ -168,27 +189,45 @@ class FakeSonas:
             "isClientSafe": True, "error": error, "reason": reason, **more})
 
     def on_sub(self, m):
-        handler = getattr(self, f"pub_{m['name']}", None)
+        name, handler = m["name"], getattr(self, f"pub_{m['name']}", None)
+        if name in RECORD_PUBS:
+            def handler(doc_id):
+                return self.docs(RECORD_PUBS[name], [doc_id])
         if handler is None:
             self.say(msg="nosub", id=m["id"], error={
-                "error": 404, "reason": f"Subscription '{m['name']}' not found"})
+                "error": 404, "reason": f"Subscription '{name}' not found"})
             return
-        self.published[m["id"]] = []
         for collection, doc_id, fields in handler(*m["params"]):
-            self.published[m["id"]].append((collection, doc_id))
-            self.say(msg="added", collection=collection, id=doc_id, fields=fields)
+            self.publish(m["id"], collection, doc_id, fields)
         self.say(msg="ready", subs=[m["id"]])
 
+    def publish(self, sub_id, collection, doc_id, fields):
+        self.published.setdefault(sub_id, []).append((collection, doc_id))
+        held = self.held.get((collection, doc_id))
+        if held is None:
+            self.held[collection, doc_id] = dict(fields)
+            self.say(msg="added", collection=collection, id=doc_id, fields=fields)
+            return
+        new = {k: v for k, v in fields.items() if held.get(k) != v}
+        if new:
+            held.update(new)
+            self.say(msg="changed", collection=collection, id=doc_id, fields=new)
+
     def on_unsub(self, m):
-        for collection, doc_id in self.published.pop(m["id"], []):
-            self.say(msg="removed", collection=collection, id=doc_id)
+        ended = self.published.pop(m["id"], [])
+        still = {doc for docs in self.published.values() for doc in docs}
+        for collection, doc_id in ended:
+            if (collection, doc_id) not in still:
+                del self.held[collection, doc_id]
+                self.say(msg="removed", collection=collection, id=doc_id)
         self.say(msg="nosub", id=m["id"])
 
     # -- methods --------------------------------------------------------
 
     def method_login(self, _arg):
-        self.say(msg="added", collection="users", id="ME", fields={
-            "profile": {"routes": [{"tenantId": TENANT}]}})
+        self.publish("the login", "users", "ME", {
+            "profile": {"firstname": "Me", "routes": [{"tenantId": TENANT}]},
+            "seenTours": ["sent with the login"]})
         return {"token": "RESUME-TOKEN"}
 
     def method_selectTenant(self, _arg):
@@ -206,23 +245,35 @@ class FakeSonas:
     def pub_categories(self, _tenant):
         return self.docs("categories", list(self.collections["categories"]))
 
-    def pub_eventBasicInfo(self, event_id):
-        return self.docs("events", [event_id])
-
     def pub_eventActivities(self, _event_id, limit):
         return self.docs("activities", list(self.collections["activities"])[-limit:])
 
-    def pub_tabular_genericPub(self, table, ids, _fields):
-        return self.docs(TABLES[table], ids)
+    def pub_tabular_genericPub(self, table, *asked):
+        return [] if table == "UserList" else self.rows(table, *asked)
 
-    def pub_tabular_getInfo(self, table, selector, _sort, skip, limit, _search):
-        docs = self.collections[TABLES[table]]
+    def pub_usersWithLastLogin(self, table, *asked):
+        return self.rows(table, *asked)
+
+    def rows(self, table, *asked):
+        """What the data publication of a table sends, asked (ids, fields, selector)."""
+        if len(asked) != 3:
+            return []
+        ids, fields, selector = asked
+        return [(collection, i, {k: v for k, v in doc.items() if k in fields})
+                for collection, i, doc in self.docs(TABLES[table][0], ids)
+                if matches({**doc, "_id": i}, selector)]
+
+    def pub_tabular_getInfo(self, table, selector, _sort, skip, limit, _search, _refresh):
+        if table == "EventList":
+            selector = {"status": {"$in": BOOKED_OR_CANCELLED}, **selector}
+        docs = self.collections[TABLES[table][0]]
         found = [i for i, doc in docs.items() if matches({**doc, "_id": i}, selector)]
-        if table == "EventList" and "status" not in selector:
-            found = [i for i in found if (ms(docs[i].get("date")) or 0) >= NOW_MS]
         page = found[skip:skip + min(limit, self.ID_CAP)]
+        count = len(found)
+        if table in UNCOUNTED:
+            count = self.uncounted(skip + len(page), count)
         return [("tabular_records", table, {
-            "ids": page, "recordsTotal": len(found), "recordsFiltered": len(found)})]
+            "ids": page, "recordsTotal": count, "recordsFiltered": count})]
 
     # -- what the tests ask afterwards ----------------------------------
 

@@ -111,17 +111,20 @@ done
   stopped, and the mark it saved for the next sync lay beyond the orders it
   had not written.
 - crude-sonas: event leads counts every lead of a source. It counted only
-  those whose event is upcoming, which leaves out the enquiries with no date
-  yet.
+  those booked or cancelled, which leaves out every open enquiry.
+- crude-sonas: the catalog lists ask for their records as Sonas's web app
+  does. They had come back empty since July 2026 (suppliers, services, drinks
+  packages, packages, templates, venues, users, categories). A list carries
+  the fields the web app's own list does, and get shows the whole record.
+  If a record still does not arrive, the command says what the server did.
+  Untested against Sonas.
 - crude-sonas: each connection declares the version of Sonas's web app that
   Sonas is serving, as the web app does. Sonas had come to refuse every
   write without it (<method>.outdatedClient). Untested against Sonas.
 - crude-sonas: new verb event set-source <eventId> --source <name|id>, the
   lead source event leads counts by. activity list --json says
   verified true or false on each entry. A call refused for coming too fast
-  is sent again after the wait Sonas names. A catalog list whose records do
-  not arrive, which is every one tried since July 2026, says what the
-  server did instead.
+  is sent again after the wait Sonas names.
 - crude-xero: a token refresh is sent only once its result can be saved, so a
   full disk or a read-only state directory no longer costs the refresh token
   and a new consent. project-user list uses the path Xero documents,

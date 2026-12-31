@@ -192,19 +192,19 @@ def test_sonas_tabular_read(crude_config):
     if not crude_config.get("sonas", {}).get("username"):
         pytest.skip("no [sonas] credentials in config")
     from crude_sonas.cli import _make_client
+    from crude_sonas.client import TABLES
 
     client = _make_client(crude_config)
     try:
-        # ServiceList defines no custom data pub; aldeed:tabular's built-in
-        # tabular_genericPub(tableName, ids, projection) serves it (collection
-        # auto-detected as "services").
-        rows, info = client.read_tabular("ServiceList", data_pub="tabular_genericPub")
-        assert isinstance(info["recordsTotal"], int)
-        # Counts that arrive with no rows are how this read failed in August 2026.
-        assert info["why_missing"] is None
-        assert len(rows) == min(info["recordsFiltered"], 50)
-        if rows:
-            assert rows[0].get("_id")
+        # One table of each data publication. Ids that arrive with no rows are how
+        # these reads failed in August 2026.
+        for table, record_pub in (("ServiceList", "service"), ("UserList", "user")):
+            rows, info = client.read_tabular(table)
+            assert info["why_missing"] is None and info["missing"] == 0
+            if rows:
+                record, _sent = client.read_record(record_pub, rows[0]["_id"],
+                                                   TABLES[table].collection)
+                assert record["_id"] == rows[0]["_id"]
     finally:
         client.close()
 

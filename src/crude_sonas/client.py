@@ -26,6 +26,7 @@ import struct
 import time
 import urllib.request
 import json as _json
+from collections import namedtuple
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import unquote
@@ -53,6 +54,33 @@ RATE_LIMIT_WAIT_UNNAMED = 10.0
 
 # tabular_getInfo answers with at most this many ids, however many are asked for.
 TABULAR_PAGE = 100
+
+# The list pages of the web app that crude reads (docs/sonas.md §6.4): the data
+# publication of each table, the collection it fills, and the fields the table is
+# defined with. The app names those fields in every request, and so does crude: a
+# request for every field can bring back what no list shows, a user's login data
+# among it.
+Table = namedtuple("Table", "pub collection fields")
+TABLES = {
+    "SuppliersList": Table("tabular_genericPub", "suppliers", ["contactData", "tenantId"]),
+    "ServiceList": Table("tabular_genericPub", "services", [
+        "name", "types", "availableIn", "availableInTypes", "includedInTypes",
+        "tenantId", "deleted"]),
+    "DrinksList": Table("tabular_genericPub", "drinks", [
+        "type", "name", "description", "measure", "minimum", "price"]),
+    "PackageList": Table("tabular_genericPub", "price-lists", [
+        "deleted", "name", "type", "availableVenueIds"]),
+    "TemplatesList": Table("tabular_genericPub", "templates", [
+        "type", "name", "subject", "venueId"]),
+    "VenueList": Table("tabular_genericPub", "venues", [
+        "name", "initials", "address", "capacity", "tenantId", "colours"]),
+    "UserList": Table("usersWithLastLogin", "users", [
+        "profile", "permissionData", "emails", "lastLogin", "lastLoginType"]),
+}
+
+# The tables crude reads that Sonas does not count: the count that comes with their
+# ids is of the rows sent so far.
+UNCOUNTED = {"EventList", "UserList"}
 
 # Sonas trusts one location per device fingerprint (Meteor's fpIds), and a login
 # under a fingerprint it trusts elsewhere is refused and left pending, which then
@@ -481,73 +509,110 @@ class SonasClient:
         ddp_unsub(self.conn, sid)
         return docs
 
-    def read_tabular(self, table: str, *, data_pub: str, selector: dict = None,
-                     sort: list = None, skip: int = 0, limit: int = 50,
-                     search: str = "", proj: dict = None, collection: str = None):
-        """The rows of an aldeed:tabular table, the first ``limit`` of them or, with
-        None, every one, in the two steps of docs/sonas.md §5: the ids, then the
-        documents from the table's data pub.
+    def read_by_id(self, name: str, params: list, collection: str, ids: list) -> tuple:
+        """The documents of ``ids`` from a publication that was asked for them, in that
+        order, and whether it sent anything.
 
-        Returns ``(rows, info)`` with ``info = {recordsTotal, recordsFiltered,
-        missing, why_missing}``: how many of the ids came with no document, and
-        what the data pub did instead of sending one.
+        The server does not send again what the connection already holds, and that is
+        the signed-in user's own document from the login on. So the documents are
+        taken from the store once the publication is ready, where that one is found
+        whatever the publication did.
         """
-        ids, info = self._tabular_ids(table, selector or {}, sort=sort, skip=skip,
-                                      limit=limit, search=search)
-        rows, why = [], None
-        for n in range(0, len(ids), TABULAR_PAGE):
-            docs, short = self._tabular_docs(table, data_pub, ids[n:n + TABULAR_PAGE],
-                                             proj or {}, collection)
-            rows.extend(docs)
-            why = why or short
-        return rows, {**info, "missing": len(ids) - len(rows), "why_missing": why}
+        self._ensure()
+        held = self.conn["store"].setdefault(collection, {})
+        before = {i: dict(held[i]) for i in ids if i in held}
+        sid = ddp_sub(self.conn, name, params, timeout=30)
+        _drain(self.conn, 2)
+        docs = {i: dict(held[i]) for i in ids if i in held}
+        ddp_unsub(self.conn, sid)
+        return [dict(doc, _id=i) for i, doc in docs.items()], docs != before
+
+    def read_tabular(self, table: str, *, selector: dict = None, sort: list = None,
+                     skip: int = 0, limit: int = 50) -> tuple:
+        """The rows of a table in ``TABLES``, the first ``limit`` of them or, with
+        None, every one, read as the web app reads them (docs/sonas.md §5): a page
+        of ids, then their documents, which carry the table's own fields.
+
+        Returns ``(rows, info)`` with ``info = {more, missing, why_missing}``:
+        whether rows may follow these, how many of the ids came with no document,
+        and what the data publication did instead of sending one.
+        """
+        selector = selector or {}
+        docs, shortfalls = {}, []
+
+        def read_docs(ids):
+            found, shortfall = self._tabular_docs(table, ids, selector)
+            docs.update((doc["_id"], doc) for doc in found)
+            if shortfall:
+                shortfalls.append(shortfall)
+
+        ids = self._tabular_ids(table, selector, sort=sort, skip=skip, limit=limit,
+                                on_page=read_docs)
+        rows = [docs[i] for i in ids if i in docs]
+        return rows, {"more": len(ids) == limit, "missing": len(ids) - len(rows),
+                      "why_missing": shortfalls[0] if shortfalls else None}
 
     def _tabular_ids(self, table, selector, *, sort=None, skip=0, limit=None,
-                     search="") -> tuple:
-        """The ids of the rows ``selector`` matches, every one or ``limit`` of them,
-        and the server's counts ``{recordsTotal, recordsFiltered}``.
+                     on_page=None) -> list:
+        """The ids of the rows ``selector`` matches, every one or ``limit`` of them.
+        ``on_page`` is called with each page of them while its subscription stands.
 
-        ``tabular_getInfo`` publishes both into ``tabular_records``, a page of ids at
-        a time. The walk ends at ``recordsFiltered``, or on a page with no new id:
-        past the end, or from a server that ignored ``skip``.
+        ``tabular_getInfo`` publishes a page of ids into ``tabular_records``, with a
+        count. A short page that reaches the count is the last, where the table is
+        one that is counted (docs/sonas.md §5). Otherwise the walk goes on to a page
+        that brings nothing. A full page of ids sent before means the rest cannot be
+        had, and is an error: the ids so far would read as all of them.
         """
         self._ensure()
         store = self.conn["store"]
-        counts = {"recordsTotal": None, "recordsFiltered": None}
+        seen, ended = set(), False
 
         def fetch(count, offset):
-            if counts["recordsFiltered"] is not None and offset >= counts["recordsFiltered"]:
+            nonlocal ended
+            if ended:
                 return []
             store.pop("tabular_records", None)
+            # The trailing 0 is the app's own refresh counter.
             sid = ddp_sub(self.conn, "tabular_getInfo",
-                          [table, selector, sort or [], offset, count, search])
+                          [table, selector, sort or [], offset, count, None, 0])
             _drain(self.conn, 1)
             rec = next(iter(store.get("tabular_records", {}).values()), {})
+            ids, found = rec.get("ids") or [], rec.get("recordsFiltered")
+            fresh = not seen.issuperset(ids)
+            seen.update(ids)
+            if fresh and on_page:
+                on_page(ids)
             ddp_unsub(self.conn, sid)
-            counts.update({k: rec[k] for k in counts if rec.get(k) is not None})
-            return rec.get("ids") or []
+            if ids and not fresh and len(ids) == count:
+                raise RuntimeError(f"asked for the rows of {table} past the first {offset}, "
+                                   "Sonas sent ones it had sent before")
+            ended = (table not in UNCOUNTED and found is not None
+                     and len(ids) < count and offset + len(ids) >= found)
+            return ids
 
-        return walk(fetch, TABULAR_PAGE, offset=skip, limit=limit), counts
+        return walk(fetch, TABULAR_PAGE, offset=skip, limit=limit)
 
-    def _tabular_docs(self, table, data_pub, ids, proj, collection) -> tuple:
-        """The documents of ``ids`` from a table's data pub, and None or, when some
-        did not come, what the pub did. Data-pub signatures vary per table, so the
-        known arg orders are tried until documents arrive.
-        """
-        refusal, accepted = None, False
-        for params in ([table, ids, proj], [ids, proj], [table, ids], [ids]):
-            try:
-                docs = self.read_pub(data_pub, params, collection=collection)
-            except RuntimeError as e:
-                refusal = refusal or e
-                continue
-            accepted = True
-            if docs:
-                return docs, (None if len(docs) >= len(ids) else
-                              f"{data_pub} published {len(docs)} of the {len(ids)} asked for")
-        if accepted:
-            return [], f"{data_pub} accepted the request and published nothing"
-        return [], f"{data_pub} refused every form of the request: {refusal}"
+    def _tabular_docs(self, table, ids, selector) -> tuple:
+        """The rows of ``ids`` from a table's data publication, and None or, when some
+        did not come, what it did."""
+        pub, collection, fields = TABLES[table]
+        try:
+            docs, sent = self.read_by_id(
+                pub, [table, ids, dict.fromkeys(fields, 1), selector], collection, ids)
+        except RuntimeError as e:
+            return [], f"{pub} refused the request: {e}"
+        rows = [{k: doc[k] for k in ("_id", *fields) if k in doc} for doc in docs if sent]
+        if len(rows) == len(ids):
+            return rows, None
+        return rows, f"{pub} published {len(rows)} of the {len(ids)} asked for"
+
+    def read_record(self, pub: str, record_id: str, collection: str) -> tuple:
+        """One document, whole, from the publication behind the page that shows it,
+        which takes its id; None when there is none. Also whether the publication sent
+        anything: the signed-in user's own document is there without it, but may then
+        be no more than the login brought."""
+        docs, sent = self.read_by_id(pub, [record_id], collection, [record_id])
+        return (docs[0] if docs else None), sent
 
     def list_events(self, from_: str = None, to: str = None, tz=None) -> list:
         """Events whose date falls in [from, to] (default all time), the days read
@@ -567,39 +632,28 @@ class SonasClient:
         """The tenant's Categories — the option lists behind enquiry source,
         "heard about us", reason-not-booked, and more (docs/sonas.md §6.3).
 
-        Served by the ``categories(tenantId)`` publication into the
-        ``categories`` collection. The ``CategoriesList`` aldeed:tabular table's
-        generic data pub does not deliver these docs, so this pub is the read
-        path for category names and ids."""
+        Served whole by the ``categories(tenantId)`` publication into the
+        ``categories`` collection."""
         self._ensure()
         return self.read_pub("categories", [self.tenant], collection="categories")
 
-    def event_ids_matching(self, selector: dict) -> tuple:
-        """Every event id matching ``selector`` (a Mongo query), plus the
-        server's ``recordsFiltered`` count — including the date-less enquiries
-        that ``eventsByDateRange`` (and thus ``event list``) cannot see.
+    def event_ids_matching(self, selector: dict) -> list:
+        """Every event id matching ``selector`` (a Mongo query), including the
+        date-less enquiries that ``eventsByDateRange`` (and thus ``event list``)
+        cannot see.
 
-        Drives the ``EventList`` aldeed:tabular table's first step,
-        ``tabular_getInfo``, so the published ``tabular_records`` doc carries the
-        ids of every matching event and the filtered count. The table keeps to
-        upcoming events unless the selector names a ``status`` (docs/sonas.md
-        §6.1), so a selector that names none is sent with all of them. Read-only: a
+        Read from the ``EventList`` table, which keeps to booked and cancelled
+        events unless the selector names a ``status`` (docs/sonas.md §6.1), so a
+        selector that names none is sent with all of them. Read-only: a
         subscription, never a method call.
-
-        Returns ``(ids, records_filtered)``; ``records_filtered`` is the server's
-        count for ``selector`` (``len(ids)`` when the server sends none).
         """
-        ids, counts = self._tabular_ids(
+        return self._tabular_ids(
             "EventList", {"status": {"$in": list(EVENT_STATUS)}, **selector})
-        found = counts["recordsFiltered"]
-        return ids, len(ids) if found is None else found
 
     def iter_all_event_ids(self, statuses=range(8)) -> list:
         """Every event id whose status is in ``statuses`` (the export path's
-        enumeration). A thin wrapper over ``event_ids_matching`` with a
-        ``{status: {$in: [...]}}`` selector."""
-        ids, _ = self.event_ids_matching({"status": {"$in": list(statuses)}})
-        return ids
+        enumeration)."""
+        return self.event_ids_matching({"status": {"$in": list(statuses)}})
 
     # -- method calls (writes, and the few read-methods) ----------------
 

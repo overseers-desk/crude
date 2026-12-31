@@ -34,6 +34,7 @@ from crude_sonas.client import (
     EPOCH_2100_MS,
     EVENT_STATUS,
     EVENT_TYPE,
+    TABLES,
     date_str,
     to_ejson_date,
     to_ejson_date_end,
@@ -401,26 +402,19 @@ def _matches(value, term: str) -> bool:
     return isinstance(value, str) and term.lower() in value.lower()
 
 
-def _tabular_list(table: str, data_pub: str, columns: Optional[List[Tuple[str, str]]],
-                  output_json: bool, what: str, limit: Optional[int] = None,
-                  fetch_all: bool = False, search: str = "",
-                  selector: Optional[dict] = None, collection: Optional[str] = None) -> None:
-    """List command body for aldeed:tabular tables (the two-step in docs/sonas.md §5).
+def _catalog_list(read, columns: List[Tuple[str, str]], output_json: bool, what: str,
+                  limit: Optional[int], fetch_all: bool, search: str) -> None:
+    """List command body of the catalog resources. ``read(client, count)`` answers as
+    ``SonasClient.read_tabular`` does: the first ``count`` rows, every one with
+    None, and what is to be said of them.
 
-    Pass ``collection`` when it is known: the auto-detect mode misses documents
-    already in the store (e.g. the logged-in user's doc for UserList). ``search``
-    filters client-side: the catalog tables all declare ``searching: false`` and
-    ignore the wire searchTerm (docs/sonas.md §6.4), so every row is read and
-    matched here instead.
+    ``search`` filters here: the tables ignore a search term sent with the request
+    (docs/sonas.md §6.4), so every row is read and matched instead.
     """
     wanted = CATALOG_LIMIT if limit is None else limit
     client = _client()
     try:
-        rows, info = client.read_tabular(
-            table, data_pub=data_pub, selector=selector,
-            limit=None if fetch_all or search else wanted, search=search,
-            collection=collection,
-        )
+        rows, info = read(client, None if fetch_all or search else wanted)
     except Exception as e:
         typer.echo(f"Error fetching {what}s: {e}", err=True)
         raise typer.Exit(1)
@@ -428,23 +422,18 @@ def _tabular_list(table: str, data_pub: str, columns: Optional[List[Tuple[str, s
         client.close()
     listed = len(rows) + info["missing"]
     if info["missing"]:
-        typer.echo(f"Warning: {table} listed {listed} record(s) and delivered {len(rows)}: "
+        typer.echo(f"Warning: Sonas listed {listed} {what}(s) and delivered {len(rows)}: "
                    f"{info['why_missing']} (docs/sonas.md §6.4).", err=True)
+    if info["more"] and limit is None:
+        note_cut(listed)
     if search:
-        rows = [r for r in rows if _matches(r, search)]
-        matched = len(rows)
-        if limit is not None and not fetch_all:
-            rows = rows[:limit]
-    elif not fetch_all and limit is None and (info["recordsFiltered"] or 0) > listed:
-        note_cut(listed, certain=True)
+        found = [r for r in rows if _matches(r, search)]
+        summary = f"{len(found)} of {len(rows)} record(s) match {search!r}."
+        rows = found if limit is None or fetch_all else found[:limit]
     rows = asof.current_state(rows, f"{what}s (mutable catalog)")
     _emit(rows, output_json, columns=columns, what=what)
-    if output_json:
-        return
-    if search:
-        typer.echo(f"{matched} of {info.get('recordsTotal')} record(s) match {search!r}.")
-    elif info.get("recordsFiltered") is not None and info.get("recordsTotal") is not None:
-        typer.echo(f"{info['recordsFiltered']} of {info['recordsTotal']} record(s).")
+    if search and not output_json:
+        typer.echo(summary)
 
 
 # ----------------------------------------------------------------------
@@ -732,7 +721,7 @@ def event_leads(
             date_range["$lt"] = to_ejson_date_end(to, _zone())
         if date_range:
             selector["enquiryData.date"] = date_range
-        ids, count = client.event_ids_matching(selector)
+        ids = client.event_ids_matching(selector)
         leads = []
         if show_list or output_json:
             leads = [_lead_row(client, event_id) for event_id in ids]
@@ -746,7 +735,7 @@ def event_leads(
     if output_json:
         typer.echo(json.dumps(
             {"source": source, "source_id": source_id, "from": from_, "to": to,
-             "count": count, "leads": leads}, indent=2))
+             "count": len(ids), "leads": leads}, indent=2))
         return
     if show_list:
         _emit(leads, output_json=False, columns=[
@@ -754,7 +743,7 @@ def event_leads(
             ("Status", "status"), ("Couple", "couple"),
         ], what="lead")
     else:
-        typer.echo(f"{count} lead(s) from {source}"
+        typer.echo(f"{len(ids)} lead(s) from {source}"
                    + (f" enquired {from_ or '…'}–{to or '…'}" if (from_ or to) else "")
                    + ".")
 
@@ -1687,12 +1676,11 @@ def service_booking_list(
 def _selected_options(client, service_id: str, option_specs: List[str]) -> list:
     """Expand ``optionId[:qty]`` specs against the service's option docs into
     SelectedOptionSchema objects (docs/sonas.md §6.1)."""
-    rows, _info = client.read_tabular("ServiceList", data_pub="tabular_genericPub",
-                                      selector={"_id": service_id}, limit=2)
-    if not rows:
-        typer.echo(f"Error: service {service_id} not found in ServiceList.", err=True)
+    service, _sent = client.read_record("service", service_id, "services")
+    if service is None:
+        typer.echo(f"Error: service {service_id} not found.", err=True)
         raise typer.Exit(1)
-    available = {o["_id"]: o for o in rows[0].get("options") or []}
+    available = {o["_id"]: o for o in service.get("options") or []}
     selected = []
     for spec in option_specs:
         opt_id, _, qty = spec.partition(":")
@@ -2386,102 +2374,108 @@ def tasting_cancel(
 
 
 # ----------------------------------------------------------------------
-# T3 catalog (read-only): one factory-made sub-app per tenant catalog table
+# T3 catalog (read-only): one factory-made sub-app per kind of record
 # ----------------------------------------------------------------------
 
 
-def _make_catalog_app(label: str, help_text: str, table: str, data_pub: str,
-                      collection: str, columns: List[Tuple[str, str]]) -> typer.Typer:
-    """A read-only catalog sub-app: `list` via the tabular two-step and
-    `get <id>` by selector. The per-table data pubs and collections are
-    recorded in docs/sonas.md §6.4."""
+def _make_catalog_app(label: str, help_text: str, columns: List[Tuple[str, str]],
+                      read, read_one) -> typer.Typer:
+    """A read-only catalog sub-app: `list` over ``read`` (see `_catalog_list`) and
+    `get <id>` over ``read_one(client, id)``, which answers as
+    ``SonasClient.read_record`` does."""
     sub = typer.Typer(help=help_text)
 
-    @sub.command("list", help=f"List {label}s ({table} table).")
+    @sub.command("list", help=f"List {label}s; `get` shows one whole.")
     def _list(
         limit: Optional[int] = typer.Option(
             None, "--limit", help=f"Rows to show (default {CATALOG_LIMIT}; every match with --search)."),
         fetch_all: bool = typer.Option(False, "--all", help="Fetch every row (ignores --limit)."),
-        search: str = typer.Option("", "--search", help="Keep the rows with this text in any field; every row is read."),
+        search: str = typer.Option("", "--search", help="Keep the rows with this text in one of the fields a list carries; every row is read."),
         output_json: bool = typer.Option(False, "--json", help="Print raw JSON."),
     ):
-        _tabular_list(table, data_pub, columns, output_json, label, limit=limit,
-                      fetch_all=fetch_all, search=search, collection=collection)
+        _catalog_list(read, columns, output_json, label, limit, fetch_all, search)
 
-    @sub.command("get", help=f"Show one {label} ({table} row by id).")
+    @sub.command("get", help=f"Show one {label}, every field of it.")
     def _get(
         record_id: str = typer.Argument(..., help=f"{label} document id."),
         output_json: bool = typer.Option(False, "--json", help="Print raw JSON."),
     ):
         client = _client()
         try:
-            rows, info = client.read_tabular(table, data_pub=data_pub,
-                                             selector={"_id": record_id},
-                                             limit=2, collection=collection)
+            record, sent = read_one(client, record_id)
         except Exception as e:
             typer.echo(f"Error fetching {label} {record_id}: {e}", err=True)
             raise typer.Exit(1)
         finally:
             client.close()
-        if info["missing"]:
-            typer.echo(f"Error: {table} has {label} {record_id} and did not deliver it: "
-                       f"{info['why_missing']} (docs/sonas.md §6.4).", err=True)
+        if record is None:
+            typer.echo(f"Error: {label} {record_id} not found, or not open to this account.",
+                       err=True)
             raise typer.Exit(1)
-        if not rows:
-            typer.echo(f"Error: {label} {record_id} not found in {table}.", err=True)
-            raise typer.Exit(1)
-        _emit_record(asof.current_state(rows[0], f"this {label} record"), output_json)
+        if not sent:
+            typer.echo(f"Warning: Sonas sent nothing of this {label} beyond what came with "
+                       "the login, so fields may be missing.", err=True)
+        _emit_record(asof.current_state(record, f"this {label} record"), output_json)
 
     return sub
 
 
-# (cli name, help, table, data pub, collection, list columns); every table
-# here is served by aldeed:tabular's generic data pub (docs/sonas.md §6.4).
+# (cli name, help, table, the publication of one record, list columns). A list row
+# carries the fields of its table in crude_sonas.client.TABLES and no others.
 CATALOG = [
-    ("supplier", "Supplier directory (external vendors).", "SuppliersList",
-     "tabular_genericPub", "suppliers",
+    ("supplier", "Supplier directory (external vendors).", "SuppliersList", "supplier",
      [("Id", "_id"), ("Company", "contactData.companyName"),
-      ("Email", "contactData.email"), ("Phone", "contactData.phone"),
-      ("Description", "description")]),
-    ("service", "Bookable services and their options.", "ServiceList",
-     "tabular_genericPub", "services",
-     [("Id", "_id"), ("Name", "name"), ("Options", "options"),
-      ("Max options", "maxSelectedOptions"), ("Staff only", "staffOnly"),
-      ("Deleted", "deleted")]),
-    ("drinks-package", "Drinks catalog entries.", "DrinksList",
-     "tabular_genericPub", "drinks",
+      ("First", "contactData.firstname"), ("Last", "contactData.lastname"),
+      ("Email", "contactData.email"), ("Phone", "contactData.phone")]),
+    ("service", "Bookable services and their options.", "ServiceList", "service",
+     [("Id", "_id"), ("Name", "name"), ("Deleted", "deleted")]),
+    ("drinks-package", "Drinks catalog entries.", "DrinksList", "drink",
      [("Id", "_id"), ("Name", "name"), ("Measure", "measure"),
       ("Price", "price"), ("Type", "type"), ("Description", "description")]),
-    ("package", "Price-list packages.", "PackageList",
-     "tabular_genericPub", "price-lists",
+    ("package", "Price-list packages.", "PackageList", "package",
      [("Id", "_id"), ("Name", "name"), ("Type", "type"),
-      ("Description", "descriptionText")]),
+      ("Venues", "availableVenueIds"), ("Deleted", "deleted")]),
     ("template", "Venue templates of every kind: emails, documents, and the "
      "T&C/policy bodies a couple signs (the policy is a template, not a per-event "
-     "record).", "TemplatesList",
-     "tabular_genericPub", "templates",
+     "record).", "TemplatesList", "emailTemplate",
      [("Id", "_id"), ("Name", "name"), ("Type", "type"),
       ("Subject", "subject"), ("Venue", "venueId")]),
-    ("category", "Tag-partitioned option lists (enquiry source, heard-about-us, ...).",
-     "CategoriesList", "tabular_genericPub", "categories",
-     [("Id", "_id"), ("Name", "name"), ("Tag", "tag"), ("Slug", "slug"),
-      ("Status", "status")]),
-    ("venue", "The tenant's venues.", "VenueList",
-     "tabular_genericPub", "venues",
+    ("venue", "The tenant's venues.", "VenueList", "venue",
      [("Id", "_id"), ("Name", "name"), ("Initials", "initials"),
-      ("Capacity", "capacity"), ("Timezone", "timezone"), ("Website", "website")]),
-    ("user", "Staff user accounts.", "UserList",
-     "tabular_genericPub", "users",
+      ("Capacity", "capacity")]),
+    ("user", "Staff user accounts.", "UserList", "user",
      [("Id", "_id"), ("First", "profile.firstname"), ("Last", "profile.lastname"),
-      ("Email", "emails.0.address")]),
+      ("Email", "emails.0.address"), ("Last login", "lastLogin")]),
 ]
 
+
+def _from_table(table: str, record_pub: str) -> tuple:
+    """(read, read_one) over a table and the publication of one of its records."""
+    return (lambda client, count: client.read_tabular(table, limit=count),
+            lambda client, record_id: client.read_record(
+                record_pub, record_id, TABLES[table].collection))
+
+
+def _categories(client, count: Optional[int]) -> tuple:
+    """The categories, which one publication serves whole, as `_catalog_list` reads."""
+    rows = client.read_categories()
+    return rows[:count], {"more": count is not None and len(rows) > count,
+                          "missing": 0, "why_missing": None}
+
+
+def _category(client, record_id: str) -> tuple:
+    return next((c for c in client.read_categories() if c["_id"] == record_id), None), True
+
+
 _catalog_apps = {}
-for _name, _help, _table, _pub, _coll, _cols in CATALOG:
-    _capp = _make_catalog_app(_name.replace("-", " "), _help, _table, _pub,
-                              _coll, _cols)
-    _catalog_apps[_name] = _capp
-    app.add_typer(_capp, name=_name)
+for _name, _help, _table, _pub, _cols in CATALOG:
+    _catalog_apps[_name] = _make_catalog_app(
+        _name.replace("-", " "), _help, _cols, *_from_table(_table, _pub))
+    app.add_typer(_catalog_apps[_name], name=_name)
+app.add_typer(_make_catalog_app(
+    "category", "Tag-partitioned option lists (enquiry source, heard-about-us, ...).",
+    [("Id", "_id"), ("Name", "name"), ("Tag", "tag"), ("Slug", "slug"), ("Status", "status")],
+    _categories, _category), name="category")
 
 
 @_catalog_apps["template"].command("edit")

@@ -2,8 +2,8 @@
 
 The command resolves a --source name to its enquiry_source category id, builds a
 selector on ``enquiryData.sourceId`` (and, when given, the ``enquiryData.date``
-range), and reports the EventList tabular ``recordsFiltered`` count. --list adds
-the matched leads; --json emits the whole result.
+range), and counts the EventList ids that match it. --list adds the matched
+leads; --json emits the whole result.
 """
 
 import json
@@ -59,7 +59,7 @@ def stub(monkeypatch):
 
     def event_ids_matching(selector):
         captured["selector"] = selector
-        return ["E1", "E2", "E3"], 3
+        return ["E1", "E2", "E3"]
 
     def read_pub(name, params, **kwargs):
         if name == "eventBasicInfo":

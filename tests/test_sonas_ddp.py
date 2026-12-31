@@ -11,10 +11,12 @@ from typer.testing import CliRunner
 
 from crude_common import config
 from crude_sonas import cli
-from sonas_fake import NOW_MS, FakeSonas
+from crude_sonas.client import TABLES, UNCOUNTED
+from sonas_fake import FakeSonas, rows_so_far
 
 runner = CliRunner()
 
+NOW_MS = 1_795_651_200_000  # 2026-11-26T00:00:00Z
 DAY_MS = 86_400_000
 CONFIG = {"timezone": "Australia/Brisbane",
           "sonas": {"username": "a@example.com", "password_hash": "d" * 64}}
@@ -154,7 +156,7 @@ def test_activity_json_says_which_entries_are_verified(sonas):
     assert [(e["_id"], e["verified"]) for e in entries] == [("A1", False), ("A2", True)]
 
 
-# ---- event leads: every lead of a source, not only the upcoming ones ----------
+# ---- event leads: every lead of a source, the enquiries among them ------------
 
 
 def lead(source, enquired_ms, *, status=0, wedding_ms=None):
@@ -199,32 +201,130 @@ def test_leads_keeps_to_the_statuses_asked_for(leads):
     assert out.startswith("2 lead(s)")
 
 
+@pytest.mark.parametrize("page", [100, 40])
+@pytest.mark.parametrize("uncounted", [
+    rows_so_far,
+    lambda sent, _found: sent,
+    lambda sent, _found: sent + 1,
+    lambda _sent, found: found,
+    lambda _sent, _found: None,
+], ids=["and one", "rows so far", "one more always", "the rows there are", "no count"])
+def test_leads_are_all_counted_whatever_the_server_pages_and_counts(leads, uncounted, page):
+    leads.uncounted, leads.ID_CAP = uncounted, page
+    assert run("event", "leads", "--source", "Wedding Expo").output.startswith("250 lead(s)")
+
+
+def test_leads_that_cannot_all_be_read_are_not_given_as_a_count(leads):
+    honest = leads.pub_tabular_getInfo
+    leads.pub_tabular_getInfo = lambda table, selector, sort, _skip, *rest: honest(
+        table, selector, sort, 0, *rest)
+    out = refused("event", "leads", "--source", "Wedding Expo")
+    assert "Sonas sent ones it had sent before" in out and "lead(s)" not in out
+
+
 def test_leads_lists_every_lead_past_the_first_page(leads):
     payload = json.loads(run("event", "leads", "--source", "Wedding Expo", "--json").output)
     assert payload["count"] == 250
     assert len({row["event_id"] for row in payload["leads"]}) == 250
 
 
-# ---- catalog tables that count records and deliver none -----------------------
+# ---- the catalog: asked for as the web app asks, whole one record at a time ----
+
+CATALOG = [(name, table) for name, _help, table, _pub, _columns in cli.CATALOG]
+
+
+def stock(sonas, table, ids):
+    """Records of a table: each field its list carries, and one that it does not."""
+    collection, fields = TABLES[table].collection, TABLES[table].fields
+    sonas.collections[collection] = {
+        i: {**{f: f"{f} of {i}" for f in fields}, "body": f"the rest of {i}"} for i in ids}
+
+
+@pytest.mark.parametrize("resource, table", CATALOG)
+def test_a_catalog_list_makes_the_web_apps_request(sonas, resource, table):
+    stock(sonas, table, ["R1", "R2"])
+    rows = json.loads(run(resource, "list", "--json").output)
+    pub, _collection, fields = TABLES[table]
+    first, *more = sonas.subs("tabular_getInfo")
+    assert first == [table, {}, [], 0, 50, None, 0]
+    assert len(more) == (table in UNCOUNTED)      # one more, to see that nothing follows
+    assert sonas.subs(pub) == [[table, ["R1", "R2"], {f: 1 for f in fields}, {}]]
+    assert rows == [{**{f: f"{f} of {i}" for f in fields}, "_id": i} for i in ("R1", "R2")]
+
+
+@pytest.mark.parametrize("resource, table", CATALOG)
+def test_get_shows_the_record_whole(sonas, resource, table):
+    stock(sonas, table, ["R1", "R2"])
+    record = json.loads(run(resource, "get", "R2", "--json").output)
+    assert record["_id"] == "R2" and record["body"] == "the rest of R2"
+    assert set(TABLES[table].fields) < set(record)
+
+
+@pytest.mark.parametrize("resource", [name for name, _table in CATALOG] + ["category"])
+def test_get_says_when_a_record_is_not_there(sonas, resource):
+    out = refused(resource, "get", "R9")
+    assert "R9 not found, or not open to this account" in out
+
+
+@pytest.fixture
+def users(sonas):
+    """Two users. Sonas sends ME, who is signed in, at the login, and then only what
+    that document lacks."""
+    sonas.collections["users"] = {
+        "U1": {"profile": {"firstname": "Ann"}, "lastLogin": {"$date": 1}},
+        "ME": {"profile": {"firstname": "Me", "routes": [{"tenantId": "TENANT"}]},
+               "lastLogin": {"$date": 2}, "roleNotes": "the rest"}}
+    return sonas
+
+
+def test_the_user_list_includes_whoever_is_signed_in(users):
+    rows = json.loads(run("user", "list", "--json").output)
+    assert [r["profile"]["firstname"] for r in rows] == ["Ann", "Me"]
+    assert [set(r) for r in rows] == [{"_id", "profile", "lastLogin"}] * 2
+    assert json.loads(run("user", "get", "ME", "--json").output)["roleNotes"] == "the rest"
+
+
+def test_what_came_with_the_login_is_not_taken_for_an_answer(users):
+    users.pub_usersWithLastLogin = lambda *_asked: []
+    out = run("user", "list").output
+    assert "Sonas listed 2 user(s) and delivered 0" in out
+    users.collections["users"] = {}
+    out = run("user", "get", "ME").output
+    assert "Sonas sent nothing of this user beyond what came with the login" in out
+
+
+def test_the_categories_come_from_their_own_publication(sonas):
+    sonas.collections["categories"] = {
+        f"C{i}": {"name": f"Source {i}", "tag": "enquiry_source"} for i in range(60)}
+    out = run("category", "list").output
+    assert "50 category(s)." in out and "Stopped at 50; there may be more. Pass --all" in out
+    assert sonas.subs("categories") == [["TENANT"]] and sonas.subs("tabular_getInfo") == []
+    assert len(json.loads(run("category", "list", "--all", "--json").output)) == 60
+    assert json.loads(run("category", "get", "C7", "--json").output)["name"] == "Source 7"
+    assert [r["_id"] for r in json.loads(
+        run("category", "list", "--search", "source 7", "--json").output)] == ["C7"]
 
 
 @pytest.fixture
 def suppliers(sonas):
-    sonas.collections["suppliers"] = {"S1": {"description": "florist"}, "S2": {"description": "band"}}
+    sonas.collections["suppliers"] = {
+        "S1": {"contactData": {"companyName": "Fern Florist"}},
+        "S2": {"contactData": {"companyName": "The Band"}}}
     return sonas
 
 
 def test_an_empty_publication_is_told_from_a_refused_one(suppliers):
-    suppliers.pub_tabular_genericPub = lambda *_params: []
+    suppliers.pub_tabular_genericPub = lambda *_asked: []
     out = run("supplier", "list").output
-    assert "SuppliersList listed 2 record(s) and delivered 0" in out
-    assert "tabular_genericPub accepted the request and published nothing" in out
+    assert "Sonas listed 2 supplier(s) and delivered 0" in out
+    assert "tabular_genericPub published 0 of the 2 asked for" in out
 
 
 def test_a_refused_publication_gives_the_servers_reason(suppliers):
     suppliers.pub_tabular_genericPub = None
     out = run("supplier", "list").output
-    assert "tabular_genericPub refused every form of the request" in out
+    assert "Sonas listed 2 supplier(s) and delivered 0" in out
+    assert "tabular_genericPub refused the request" in out
     assert "Subscription 'tabular_genericPub' not found" in out
 
 
@@ -232,13 +332,20 @@ def test_a_record_held_back_is_counted_and_the_rest_are_shown(suppliers):
     whole = suppliers.pub_tabular_genericPub
     suppliers.pub_tabular_genericPub = lambda table, ids, *rest: whole(table, ids[:-1], *rest)
     out = run("supplier", "list").output
-    assert "SuppliersList listed 2 record(s) and delivered 1" in out
+    assert "Sonas listed 2 supplier(s) and delivered 1" in out
     assert "tabular_genericPub published 1 of the 2 asked for" in out
-    assert "florist" in out and "Stopped at" not in out
+    assert "Fern Florist" in out and "Stopped at" not in out
 
 
-def test_get_does_not_call_an_undelivered_record_missing(suppliers):
-    assert "supplier S9 not found" in refused("supplier", "get", "S9")
-    suppliers.pub_tabular_genericPub = lambda *_params: []
-    out = refused("supplier", "get", "S1")
-    assert "has supplier S1 and did not deliver it" in out and "not found" not in out
+def test_booking_a_service_takes_its_options_from_the_whole_record(sonas):
+    sonas.collections["services"] = {"S1": {"name": "Catering", "options": [
+        {"_id": "O1", "name": "Menu A", "price": 90, "staffOnly": True},
+        {"_id": "O2", "name": "Menu B", "price": 120}]}}
+    run("service-booking", "add", "E1", "--service", "S1", "--option", "O1:80")
+    assert sonas.called == [("eventAddServiceBooking", [{
+        "eventId": "E1", "serviceId": "S1", "questions": [],
+        "selectedOptions": [{"_id": "O1", "name": "Menu A", "price": 90, "quantity": 80}]}])]
+    assert "option O9 not on service S1" in refused(
+        "service-booking", "add", "E1", "--service", "S1", "--option", "O9")
+    assert "service S9 not found" in refused(
+        "service-booking", "add", "E1", "--service", "S9", "--option", "O1")
