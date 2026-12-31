@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import tempfile
 from pathlib import Path
+from typing import NoReturn
 
 import typer
 
@@ -65,5 +66,10 @@ def write_or_exit(path: Path, text: str) -> None:
     try:
         atomic_write(path, text)
     except OSError:
-        typer.echo(f"Error: could not write {path}", err=True)
-        raise typer.Exit(1)
+        exit_unwritable(path)
+
+
+def exit_unwritable(path: Path) -> NoReturn:
+    """End the command with the one line that names a state file it cannot write."""
+    typer.echo(f"Error: could not write {path}", err=True)
+    raise typer.Exit(1)

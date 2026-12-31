@@ -36,7 +36,7 @@ from crude_common.oauth_consent import (  # noqa: F401  (re-exported for callers
     manual_code,
     pkce_challenge,
 )
-from crude_common.statestore import state_path, write_or_exit
+from crude_common.statestore import exit_unwritable, state_path, write_or_exit
 from crude_xero.client import XeroAuthError
 
 AUTHORIZE_URL = "https://login.xero.com/identity/connect/authorize"
@@ -251,19 +251,28 @@ def save_tokens(account, tokens) -> None:
     """Persist a token set atomically (mode 0600) to the durable side file.
 
     A file that cannot be written ends the command with one line naming it.
-    After a refresh that loses the rotated refresh token, which was in memory
-    only; whether to carry on with it instead is open.
+    After a refresh that would lose the rotated refresh token, which is in
+    memory only, so ``XeroSession._refresh`` saves the tokens it holds before it
+    spends them. A disk that fills between the two saves still loses it; whether
+    to finish the command on the in-memory token then is open.
     """
     write_or_exit(token_store_path(account), json.dumps(tokens, indent=2))
 
 
 @contextlib.contextmanager
 def token_lock(account):
-    """Hold an exclusive flock on ``<token path>.lock`` for the duration."""
+    """Hold an exclusive flock on ``<token path>.lock`` for the duration.
+
+    A lock file that cannot be opened for writing (a read-only state directory)
+    ends the command with one line naming it.
+    """
     path = token_store_path(account)
     lock_path = path.parent / (path.name + ".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        exit_unwritable(lock_path)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield

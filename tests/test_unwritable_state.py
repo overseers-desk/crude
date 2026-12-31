@@ -8,6 +8,7 @@ commands against a config on disk, with the state directory made read-only and
 the login or token grant replaced by a fake, so nothing reaches a network.
 """
 
+import errno
 import json
 import time
 
@@ -95,20 +96,80 @@ def test_xero_auth_token_write(tree, monkeypatch):
     _ends_with_the_path(runner.invoke(app, ["auth", "--manual"]), state / "xero_token.json")
 
 
-def test_xero_refresh_token_write(tree, monkeypatch):
+@pytest.fixture
+def expired_xero(tree, monkeypatch):
+    """An account whose access token has expired; yields (state_dir, stored tokens, grants).
+
+    ``grants`` records every refresh request. Xero spends the stored refresh token
+    on one, so where the reply could not be saved none may be sent.
+    """
     import crude_xero.auth
-    from crude_xero.cli import app
 
     write_config, state = tree
     write_config(XERO)
-    expired = {"access_token": "old", "refresh_token": "old-refresh",
-               "obtained_at": 0, "expires_at": time.time() - 3600, "scope": ""}
-    (state / "xero_token.json").write_text(json.dumps(expired))
+    stored = {"access_token": "old", "refresh_token": "old-refresh",
+              "obtained_at": 0, "expires_at": time.time() - 3600, "scope": ""}
+    (state / "xero_token.json").write_text(json.dumps(stored))
+    grants = []
+
+    def grant(client_id, refresh_token, client_secret=None):
+        grants.append(refresh_token)
+        return {"access_token": FAKE, "refresh_token": FAKE, "expires_in": 1800}
+
+    monkeypatch.setattr(crude_xero.auth, "refresh_token_grant", grant)
+    return state, stored, grants
+
+
+def test_xero_refresh_not_sent_when_the_token_file_is_unwritable(expired_xero):
+    from crude_xero.cli import app
+
+    state, stored, grants = expired_xero
     (state / "xero_token.json.lock").touch()
-    grant = {"access_token": FAKE, "refresh_token": FAKE, "expires_in": 1800}
-    monkeypatch.setattr(crude_xero.auth, "refresh_token_grant", lambda *a, **k: grant)
     state.chmod(0o500)
     _ends_with_the_path(runner.invoke(app, ["tenants"]), state / "xero_token.json")
+    assert grants == []
+    assert json.loads((state / "xero_token.json").read_text()) == stored
+
+
+def test_xero_refresh_not_sent_when_the_lock_file_is_unwritable(expired_xero):
+    from crude_xero.cli import app
+
+    state, stored, grants = expired_xero
+    state.chmod(0o500)
+    _ends_with_the_path(runner.invoke(app, ["tenants"]), state / "xero_token.json.lock")
+    assert grants == []
+    assert json.loads((state / "xero_token.json").read_text()) == stored
+
+
+def test_xero_refresh_not_sent_when_the_disk_is_full(expired_xero, monkeypatch):
+    from crude_common import statestore
+    from crude_xero.cli import app
+
+    state, stored, grants = expired_xero
+
+    def full(path, text):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(statestore, "atomic_write", full)
+    _ends_with_the_path(runner.invoke(app, ["tenants"]), state / "xero_token.json")
+    assert grants == []
+
+
+def test_xero_disk_filling_during_the_refresh_still_ends_in_one_line(expired_xero, monkeypatch):
+    from crude_common import statestore
+    from crude_xero.cli import app
+
+    state, stored, grants = expired_xero
+    atomic_write = statestore.atomic_write
+
+    def full_once_the_reply_is_in(path, text):
+        if grants:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        atomic_write(path, text)
+
+    monkeypatch.setattr(statestore, "atomic_write", full_once_the_reply_is_in)
+    _ends_with_the_path(runner.invoke(app, ["tenants"]), state / "xero_token.json")
+    assert grants == ["old-refresh"]
 
 
 def test_xero_token_seeded_from_config(tree):
