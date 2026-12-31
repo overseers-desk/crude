@@ -175,6 +175,13 @@ login token. crude auto-discovers `tenantId` from the logged-in user record
      `activitiesWithExtra` for `SystemActivities`). Signature varies; try, in
      order, `[tableName, ids, proj]`, `[ids, proj]`, `[tableName, ids]`, `[ids]`
      until the collection fills.
+  - **Coming restriction.** aldeed:tabular 2.1.4, 2.2.2-rc.4 and 3.0.0-rc.8, all of
+    2026-12-27, let a client's selector and sort name only fields the table is
+    defined with, and answer any other with the error `tabular-not-allowed`; from the
+    releases just before, `tabular_genericPub` serves only tables with no pub of
+    their own, and only the table's own fields **[read from the package's changelog
+    and source; no sign yet that Sonas runs one of these]**. Once it does, `event
+    leads` works only if `EventList` is defined with `enquiryData`.
   - `tabular_getInfo`'s `recordsTotal` is the count for the table's **default
     selector**, not the resource total (e.g. `EventList` defaults to upcoming and
     reports far fewer than `eventsByDateRange` over a wide range). For true counts,
@@ -516,8 +523,11 @@ docs, so `SonasClient.read_categories` uses this pub). CRUD via
 Leads by source: `event leads` counts enquiries whose `enquiryData.sourceId` is
 a given `enquiry_source` category (resolved from its name), by enquiry date
 (`enquiryData.date`, not the wedding date). It drives the `EventList` tabular
-`recordsFiltered` (§5) with the selector `{enquiryData.sourceId, enquiryData.date}`,
-so it reaches the date-less fresh enquiries `event list` cannot (§6.1). This is
+`recordsFiltered` (§5) with the selector `{status, enquiryData.sourceId,
+enquiryData.date}`, so it reaches the date-less fresh enquiries `event list` cannot
+(§6.1). `status` names all eight statuses when `--status` does not narrow them:
+a selector without one is held to the table's upcoming events, which is how the
+count came out at 2 of 332 up to 1.8.1. This is
 the read-only substitute for the unexposed `reportGenerate` `SalesFunnel`/
 `EventMarketing` reports below.
 
@@ -815,6 +825,10 @@ retires them together.
   before, so the check came with a recent release. Calling `setClientVersion`
   with the live version after `connected`, and again on reconnect, is the
   expected fix; it is untested.
+- `event leads` has named every status in its selector since the undercount of §6.3
+  was found. `event export` reads the whole account with the same status selector
+  **[live]**; the leads count itself has not been checked against a source whose
+  number of leads is known.
 - T3 catalog reads are live (§6.4); the catalog write-method args remain
   unconfirmed.
 - Tabular data-pub signatures vary per table; use the try-in-order approach in §5.

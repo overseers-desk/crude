@@ -458,17 +458,19 @@ class SonasClient:
         that ``eventsByDateRange`` (and thus ``event list``) cannot see.
 
         Drives the ``EventList`` aldeed:tabular table's first step,
-        ``tabular_getInfo``, with ``selector`` in place of the table's default
-        "upcoming" filter (docs/sonas.md §6.1), so the published
-        ``tabular_records`` doc carries the ids of every matching event and the
-        filtered count. Pages by that count until all ids are collected.
-        Read-only: a subscription, never a method call.
+        ``tabular_getInfo``, so the published ``tabular_records`` doc carries the
+        ids of every matching event and the filtered count. The table keeps to
+        upcoming events unless the selector names a ``status`` (docs/sonas.md
+        §6.1), so a selector that names none is sent with all of them. Pages by
+        that count until all ids are collected. Read-only: a subscription, never
+        a method call.
 
         Returns ``(ids, records_filtered)``; ``records_filtered`` is the server's
         count for ``selector`` (``len(ids)`` when the server sends none).
         """
         self._ensure()
         store = self.conn["store"]
+        selector = {"status": {"$in": list(EVENT_STATUS)}, **selector}
         ids: list = []
         seen: set = set()
         records_filtered = None
