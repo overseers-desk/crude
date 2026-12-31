@@ -29,6 +29,7 @@ from crude_common.config import (
 )
 from crude_common.ldif import LdifSink, PersonMap, parse_epoch_ms
 from crude_common.output import emit_list, note_cut, note_full_page
+from crude_common.paging import every_record
 from crude_sonas.client import (
     EPOCH_1900_MS,
     EPOCH_2100_MS,
@@ -418,10 +419,12 @@ def _catalog_list(read, columns: List[Tuple[str, str]], output_json: bool, what:
     ``search`` filters here: the tables ignore a search term sent with the request
     (docs/sonas.md §6.4), so every row is read and matched instead.
     """
-    wanted = CATALOG_LIMIT if limit is None else limit
+    if every_record(fetch_all, limit):
+        fetch_all, limit = True, None
     client = _client()
     try:
-        rows, info = read(client, None if fetch_all or search else wanted)
+        rows, info = read(client, None if fetch_all or search else
+                          CATALOG_LIMIT if limit is None else limit)
     except Exception as e:
         typer.echo(f"Error fetching {what}s: {e}", err=True)
         raise typer.Exit(1)
@@ -745,7 +748,7 @@ def event_leads(
             leads = [_lead_row(ev) for ev in events + [_read_event(client, i) for i in missing]]
             count = len(leads)
         else:
-            count = len(client.event_ids_matching(selector))
+            _ids, count = client.event_ids_matching(selector)
     except typer.Exit:
         raise
     except Exception as e:
@@ -2064,6 +2067,8 @@ def activity_list(
     `activities`). Entries carry a readable `text`. The Verified column shows the
     verification date, empty for unverified; --json adds `verified`, true or
     false, to each entry."""
+    if every_record(fetch_all, limit):
+        fetch_all, limit = True, None
     wanted = (ACTIVITY_MOST if fetch_all else ACTIVITY_LIMIT if limit is None
               else min(limit, ACTIVITY_MOST))
     client = _client()

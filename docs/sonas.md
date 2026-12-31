@@ -913,7 +913,7 @@ retires them together.
   **[live]**; the leads count itself has not been checked against a source whose
   number of leads is known, nor `eventsComposite` read from crude: when it delivers
   nothing the command says so and reads the leads one by one.
-- T3 catalog reads were live in June 2026 and delivered no rows from July on. They now
+- T3 catalog reads were live in June 2026, and those tried since July delivered no rows. They now
   make the web app's own calls (§6.4), which have not been run from crude:
   `crude-sonas package list` shows whether the rows arrive, `crude-sonas user list` the
   same for the other publication, and `crude-sonas service get <id> --json` whether one

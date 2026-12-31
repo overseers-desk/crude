@@ -90,10 +90,39 @@ def test_xero_auth_token_write(tree, monkeypatch):
 
     write_config, state = tree
     write_config(XERO)
-    grant = {"access_token": FAKE, "refresh_token": FAKE, "expires_in": 1800}
-    monkeypatch.setattr(crude_xero.cli, "manual_authorize", lambda *a, **k: grant)
+    asked = []
+    monkeypatch.setattr(crude_xero.cli, "manual_authorize", lambda *a, **k: asked.append(a))
     state.chmod(0o500)
-    _ends_with_the_path(runner.invoke(app, ["auth", "--manual"]), state / "xero_token.json")
+    _ends_with_the_path(runner.invoke(app, ["auth", "--manual"]), state / "xero_token.json.lock")
+    assert asked == []       # known before anyone is sent to a browser
+
+
+def test_xero_auth_saves_under_the_lock(tree, monkeypatch):
+    # Or a refresh going on in another command writes the tokens it read before over it.
+    import fcntl
+
+    import crude_xero.cli
+    from crude_xero.cli import app
+
+    write_config, state = tree
+    write_config(XERO)
+    monkeypatch.setattr(crude_xero.cli, "manual_authorize", lambda *a, **k: {
+        "access_token": FAKE, "refresh_token": FAKE, "expires_in": 1800})
+    monkeypatch.setattr(crude_xero.cli, "list_connections", lambda _token: [])
+    save, locked = crude_xero.cli.save_tokens, []
+
+    def saving(account, tokens):
+        with open(state / "xero_token.json.lock") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                locked.append(True)
+        save(account, tokens)
+
+    monkeypatch.setattr(crude_xero.cli, "save_tokens", saving)
+    assert runner.invoke(app, ["auth", "--manual"]).exit_code == 0
+    assert locked == [True]
+    assert json.loads((state / "xero_token.json").read_text())["refresh_token"] == FAKE
 
 
 @pytest.fixture
@@ -155,7 +184,7 @@ def test_xero_refresh_not_sent_when_the_disk_is_full(expired_xero, monkeypatch):
     assert grants == []
 
 
-def test_xero_disk_filling_during_the_refresh_still_ends_in_one_line(expired_xero, monkeypatch):
+def test_xero_disk_filling_during_the_refresh_says_how_long_is_left(expired_xero, monkeypatch):
     from crude_common import statestore
     from crude_xero.cli import app
 
@@ -168,8 +197,38 @@ def test_xero_disk_filling_during_the_refresh_still_ends_in_one_line(expired_xer
         atomic_write(path, text)
 
     monkeypatch.setattr(statestore, "atomic_write", full_once_the_reply_is_in)
-    _ends_with_the_path(runner.invoke(app, ["tenants"]), state / "xero_token.json")
+    result = runner.invoke(app, ["tenants"])
+    *_, error, advice = [ln for ln in result.output.splitlines() if ln.strip()]
+    assert (result.exit_code, error) == (1, f"Error: could not write {state / 'xero_token.json'}")
+    assert "works for 30 minutes more" in advice and FAKE not in result.output
     assert grants == ["old-refresh"]
+
+
+def test_xero_token_file_of_someone_else(expired_xero):
+    from crude_xero.cli import app
+
+    state, stored, grants = expired_xero
+    for path, mode in ((state / "xero_token.json", 0o000), (state, 0o000)):
+        path.chmod(mode)
+        result = runner.invoke(app, ["tenants"])
+        path.chmod(0o700)
+        assert result.output.splitlines() == [f"Error: could not read {state / 'xero_token.json'}"]
+    assert grants == []
+
+
+def test_xero_file_system_without_locks(expired_xero, monkeypatch):
+    import crude_xero.auth
+    from crude_xero.cli import app
+
+    state, stored, grants = expired_xero
+
+    def no_locks(_fd, _how):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(crude_xero.auth.fcntl, "flock", no_locks)
+    result = runner.invoke(app, ["tenants"])
+    assert result.output.splitlines() == [f"Error: could not lock {state / 'xero_token.json.lock'}"]
+    assert grants == []
 
 
 def test_xero_token_seeded_from_config(tree):

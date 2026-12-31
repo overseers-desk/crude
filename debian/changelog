@@ -1,11 +1,17 @@
 crude (1.9.0) unstable; urgency=medium
 
   * Every list says on stderr when it stops short of its last record, so that
-    its count is not read as a total, and --all reaches the end of every one.
+    its count is not read as a total, and --all reaches the end, but for what
+    a service itself does not serve: past Clover's first 10000, and past the
+    newest 1000 entries of a Sonas activity log, the command says it stopped.
     --all is new on the ATDW, Skål, Wise, Facebook and Mautic lists, on
     Sonas's catalogs and activity log, and on Xero's assets, projects, tasks,
-    time entries, project users, feed connections and statements. A --limit
-    above what the server answers at once is walked to as well.
+    time entries, project users, feed connections and statements.
+  * --limit asks for more than the server answers at once by going on to the
+    next page. So does crude-deputy's `resource query --max`, which was the
+    size of a page, and `crude-xero asset list --limit` with it. --limit 0 is
+    no limit on every list: some of them read it so and some printed nothing.
+    A negative one is refused.
   * crude-clover: `orders list --since` no longer loses orders. Past 10000 it
     stopped, and the mark it saved for the next sync lay beyond the orders it
     had not written.
@@ -30,14 +36,21 @@ crude (1.9.0) unstable; urgency=medium
     is sent again after the wait Sonas names.
   * crude-xero: a token refresh is sent only once its result can be saved, so a
     full disk or a read-only state directory no longer costs the refresh token
-    and a new consent. `project-user list` uses the path Xero documents,
-    ProjectsUsers.
+    and a new consent. If the disk fills while Xero answers, the command says
+    how long the token stored before still works. A 401 refreshes the login
+    even when the stored token looks good by this computer's clock. `auth`
+    says that it cannot save a login before it opens the browser, and a
+    refresh in another command no longer overwrites it. `project-user list`
+    uses the path Xero documents, ProjectsUsers.
   * crude-mautic: a form is found by its alias however many forms there are.
-    crude-deputy: a --limit above 500 is honoured.
   * The packages ask for python3-rich, which every site program needs. On a
     system without it, such as a fresh Ubuntu 24.04, none of them started.
   * Help pages keep words that a recent Typer left out, and `crude-sonas event
     create-enquiry --help` no longer ends in a traceback.
+  * For programs that import the packages: SonasClient.read_tabular takes a
+    table of crude_sonas.client.TABLES and lost data_pub, search, proj and
+    collection. The list calls of the Airwallex and Xero clients say on
+    stderr when they stop after a first page.
 
  -- Claude <noreply@anthropic.com>  Thu, 31 Dec 2026 03:45:00 +0000
 

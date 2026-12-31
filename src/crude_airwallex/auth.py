@@ -4,7 +4,7 @@ Airwallex authenticates by exchanging client_id + api_key for a short-lived bear
 POST /api/v1/authentication/login with x-client-id / x-api-key returns a ``token``
 (~30 min) and an ``expires_at``. There is no OAuth consent, no redirect, and no
 refresh token; re-authentication is just logging in again, which is idempotent. So
-unlike crude-xero (whose single-use rotating refresh token needs an flock and a
+unlike crude-xero (whose rotating refresh token needs an flock and a
 never-clobber rule) this keeps only a durable side file caching the bearer to skip
 a login round-trip on every call; losing it costs one re-login. Expiry is stored as
 epoch seconds, never a naive datetime.

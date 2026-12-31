@@ -69,7 +69,8 @@ def write_or_exit(path: Path, text: str) -> None:
         exit_unwritable(path)
 
 
-def exit_unwritable(path: Path) -> NoReturn:
-    """End the command with the one line that names a state file it cannot write."""
-    typer.echo(f"Error: could not write {path}", err=True)
+def exit_unwritable(path: Path, what: str = "write") -> NoReturn:
+    """End the command with the one line that names a state file it cannot write, or
+    cannot ``what``."""
+    typer.echo(f"Error: could not {what} {path}", err=True)
     raise typer.Exit(1)

@@ -13,6 +13,8 @@ from __future__ import annotations
 from datetime import timezone
 
 from crude_common import asof
+from crude_common.output import note_full_page
+from crude_common.paging import every_record
 from crude_xero.client import XeroError, _extract_list
 
 BASE = "accounting"
@@ -456,6 +458,8 @@ class AccountingAPI:
         limit caps the total records (paging as needed, then truncating).
         """
         from crude_xero.client import PAGE_SIZE
+        if every_record(False, limit):
+            all_pages, limit = True, None
         self._require_journals_scope()
         results = []
         cursor = offset
@@ -471,6 +475,7 @@ class AccountingAPI:
             if cursor is None:
                 break
             if limit is None and not all_pages:
+                note_full_page(len(chunk), PAGE_SIZE, all_pages, limit)
                 break
         results = results[:limit] if limit is not None else results
         # Journals are append-only with a CreatedDateUTC: the one exact as-of

@@ -801,8 +801,8 @@ def test_atdw_listings_flagged_never_dropped(bound, monkeypatch, capsys):
         {"id": "L2", "listingType": "tour", "slug": "b", "status": "ACTIVE",
          "updatedOn": AFTER},
     ]
-    stub = SimpleNamespace(list_listings=lambda limit=20, skip=0: list(listings),
-                           search_listings=lambda w, limit=20, skip=0: list(listings))
+    stub = SimpleNamespace(list_listings=lambda limit=20, skip=0, **_kw: list(listings),
+                           search_listings=lambda w, limit=20, skip=0, **_kw: list(listings))
     monkeypatch.setattr(acli, "read_config", lambda p: {})
     monkeypatch.setattr(acli, "find_config", lambda: "config.toml")
     monkeypatch.setattr(acli, "_make_client", lambda config: stub)

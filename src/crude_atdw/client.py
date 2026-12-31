@@ -13,6 +13,12 @@ from crude_common.statestore import atomic_write, state_path
 API_BASE = "https://atlas.atdw-online.com.au/api"
 ORG_ID = "656826d85c376a10511493fd"
 
+# The order of a list: by slug, as the site's own pages ask for it. To read every
+# listing, in pages, it takes the id as well: listings with one slug, or with none,
+# have no order between them, and one could fall between two pages.
+BY_SLUG = "slug ASC"
+BY_SLUG_AND_ID = ["slug ASC", "id ASC"]
+
 
 def token_path() -> Path:
     """The durable JWT cache file, namespaced by the selected account.
@@ -61,7 +67,8 @@ class ATDWClient(HttpSession):
     # Listings
     # ------------------------------------------------------------------
 
-    def list_listings(self, org_id: str = ORG_ID, limit: int = 20, skip: int = 0) -> list:
+    def list_listings(self, org_id: str = ORG_ID, limit: int = 20, skip: int = 0,
+                      order=BY_SLUG) -> list:
         """Return listings for the given organisation (non-INACTIVE only)."""
         filter_obj = {
             "limit": limit,
@@ -75,7 +82,7 @@ class ATDWClient(HttpSession):
             "include": ["contributingOrganisation", "media", "services"],
             "scope": {"media": {"favourite": True}},
             "skip": skip,
-            "order": "slug ASC",
+            "order": order,
         }
         return self._get("/listings", params={"filter": json.dumps(filter_obj)})
 
@@ -84,6 +91,7 @@ class ATDWClient(HttpSession):
         where_clauses: list,
         limit: int = 20,
         skip: int = 0,
+        order=BY_SLUG,
     ) -> list:
         """Search across all visible listings using a LoopBack where clause.
 
@@ -96,7 +104,7 @@ class ATDWClient(HttpSession):
             "where": {"and": where_clauses},
             "limit": limit,
             "skip": skip,
-            "order": "slug ASC",
+            "order": order,
         }
         result = self._post("/listings/filter", json={"filter": filter_obj})
         # The endpoint returns a list directly

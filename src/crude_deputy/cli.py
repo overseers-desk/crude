@@ -31,6 +31,7 @@ from crude_common.config import (
 )
 from crude_common.ldif import LdifSink, PersonMap
 from crude_common.output import emit_list, emit_record, note_full_page
+from crude_common.paging import every_record
 
 app = typer.Typer(
     help="crude-deputy — Deputy rostering, timesheets, leave, employees.",
@@ -299,7 +300,8 @@ def me(output_json: bool = typer.Option(False, "--json", help="Print raw JSON.")
 def _fetch(client, obj, page, fetch_all, limit, flag="--limit", **query) -> list:
     """The records a list verb shows: ``page`` of them, --limit, or with --all every one."""
     wanted = page if limit is None else limit
-    items = client.paginate_query(obj, limit=None if fetch_all else wanted, **query)
+    items = client.paginate_query(
+        obj, limit=None if every_record(fetch_all, limit, flag) else wanted, **query)
     note_full_page(len(items), page, fetch_all, limit, flag=flag)
     return items
 

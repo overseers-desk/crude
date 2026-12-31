@@ -59,11 +59,11 @@ def stub(monkeypatch):
 
     def event_ids_matching(selector):
         captured["selector"] = selector
-        return ["E1", "E2", "E3"]
+        return ["E1", "E2", "E3"], 3
 
     def events_matching(selector):
         return [{"_id": i, "status": 0, "enquiryData": {"date": {"$date": 1767225600000}}}
-                for i in event_ids_matching(selector)], []
+                for i in event_ids_matching(selector)[0]], []
 
     client = SimpleNamespace(read_categories=lambda: list(SOURCES),
                              event_ids_matching=event_ids_matching,

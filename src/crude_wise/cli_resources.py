@@ -27,6 +27,7 @@ from crude_common import asof
 from crude_common.config import site_timezone
 from crude_common.localtime import format_local, localize, to_utc_iso
 from crude_common.output import emit_list, emit_record, note_full_page
+from crude_common.paging import every_record
 from crude_wise.client import WiseError
 
 # Records a plain list fetches.
@@ -131,7 +132,7 @@ def _fail(what: str, e: Exception):
 
 def _wanted(fetch_all: bool, limit: Optional[int]) -> Optional[int]:
     """How many records a list verb fetches; None for every one."""
-    return None if fetch_all else LIST_LIMIT if limit is None else limit
+    return None if every_record(fetch_all, limit) else LIST_LIMIT if limit is None else limit
 
 
 profile = typer.Typer(help="The token's Wise profiles (business and personal).")

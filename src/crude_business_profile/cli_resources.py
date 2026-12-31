@@ -22,6 +22,7 @@ from crude_common import asof
 from crude_common.config import site_timezone
 from crude_common.localtime import format_local, parse_iso_utc, to_utc_iso
 from crude_common.output import emit_list, emit_record, note_full_page
+from crude_common.paging import every_record
 from crude_common.writeio import do_write
 
 SITE = "business-profile"
@@ -124,7 +125,7 @@ def review_list(
     try:
         wanted = REVIEW_LIMIT if limit is None else limit
         items = sess.reviews(resource, since=since_dt, unreplied=unreplied,
-                             limit=None if all_ else wanted)
+                             limit=None if every_record(all_, limit) else wanted)
     except BusinessProfileError as e:
         typer.echo(f"Error fetching reviews: {e}", err=True)
         raise typer.Exit(1)

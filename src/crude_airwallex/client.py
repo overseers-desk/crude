@@ -17,6 +17,7 @@ import time
 from crude_common import asof
 from crude_common.httpapi import HttpSession
 from crude_common.output import note_cut
+from crude_common.paging import every_record
 
 # Default page_num/page_size page.
 PAGE_SIZE = 100
@@ -151,6 +152,8 @@ class AirwallexSession(HttpSession):
         needed and then truncating. page_num is 0-based.
         `headers` are sent on every page request (e.g. the FX endpoints' x-api-version).
         """
+        if every_record(False, limit):
+            all_pages, limit = True, None
         results = []
         base = dict(params or {})
         base.setdefault("page_size", page_size)

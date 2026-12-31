@@ -20,7 +20,7 @@ from crude_common.config import (
 )
 from crude_common.localtime import format_local
 from crude_common.output import emit_list
-from crude_common.paging import read_list
+from crude_common.paging import every_record, read_list
 from crude_common.statestore import write_or_exit
 
 app = typer.Typer(
@@ -129,7 +129,10 @@ def list_(
 
     has_filter = any(v is not None for v in (listing_type, city, state, status, name))
 
+    from crude_atdw.client import BY_SLUG, BY_SLUG_AND_ID
+
     try:
+        order = BY_SLUG_AND_ID if every_record(fetch_all, limit) else BY_SLUG
         if has_filter or scope == "all":
             where_clauses = []
             if listing_type is not None:
@@ -146,10 +149,10 @@ def list_(
                 where_clauses.append({"status": {"neq": "INACTIVE"}})
 
             def fetch(count, skip):
-                return client.search_listings(where_clauses, limit=count, skip=skip)
+                return client.search_listings(where_clauses, limit=count, skip=skip, order=order)
         else:
             def fetch(count, skip):
-                return client.list_listings(limit=count, skip=skip)
+                return client.list_listings(limit=count, skip=skip, order=order)
         items = read_list(fetch, LIST_LIMIT, fetch_all=fetch_all, limit=limit, offset=offset)
     except Exception as e:
         typer.echo(f"Error fetching listings: {e}", err=True)

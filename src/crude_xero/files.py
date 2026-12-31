@@ -16,6 +16,8 @@ from __future__ import annotations
 from urllib3.filepost import encode_multipart_formdata
 
 from crude_common import asof
+from crude_common.output import note_full_page
+from crude_common.paging import every_record
 from crude_xero.client import PAGE_SIZE
 
 BASE = "files"
@@ -52,6 +54,8 @@ class FilesAPI:
         First page by default; all_pages walks every page to the end, and limit
         caps the total records (paging as needed, then truncating).
         """
+        if every_record(False, limit):
+            all_pages, limit = True, None
         results = []
         page = 1
         while True:
@@ -63,6 +67,7 @@ class FilesAPI:
             if len(chunk) < pagesize:
                 break
             if limit is None and not all_pages:
+                note_full_page(len(chunk), pagesize, all_pages, limit)
                 break
             page += 1
         results = results[:limit] if limit is not None else results

@@ -24,6 +24,7 @@ package and is documented in ``WORLD_AS_OF.design.md`` and ``docs/manual.md``.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 from datetime import datetime, timezone
@@ -354,9 +355,34 @@ def deny_newer(record, stamp, what: str, parse=parse_stamp):
 # ----------------------------------------------------------------------
 
 
+# Counts by record kind while a read of several pages gathers them, else None.
+_gathered: Optional[dict] = None
+
+
+@contextlib.contextmanager
+def one_notice():
+    """Add up the notices given in this block, and give each kind's once at its end:
+    a read that binds page by page is one read to whoever asked for it."""
+    global _gathered
+    if _gathered is not None:       # inside another such read
+        yield
+        return
+    _gathered = {}
+    try:
+        yield
+    finally:
+        counts, _gathered = _gathered, None
+        for what, (dropped, mutated) in counts.items():
+            emit_notice(what, dropped, mutated)
+
+
 def emit_notice(what: str, dropped: int, mutated: int) -> None:
     """The one stderr line per bounded read command (silent when unbounded)."""
     if world_as_of() is None:
+        return
+    if _gathered is not None:
+        before = _gathered.get(what, (0, 0))
+        _gathered[what] = (before[0] + dropped, before[1] + mutated)
         return
     typer.echo(
         f"WORLD_AS_OF {raw_value()}: {dropped} {what}(s) created after cutoff "

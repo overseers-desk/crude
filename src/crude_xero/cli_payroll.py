@@ -31,7 +31,6 @@ from crude_common.config import (
 )
 from crude_common.ldif import LdifSink, PersonMap
 from crude_common.writeio import do_write, merge_update, read_data
-from crude_xero.cli_accounting import _list_hint
 from crude_xero.render import emit_list, emit_record
 
 LDIF_HELP = "Output LDIF (inetOrgPerson) instead of a table."
@@ -152,7 +151,6 @@ def _resource(
             ldif: bool = typer.Option(False, "--ldif", help=LDIF_HELP),
         ):
             items = _fetch_list(fetch_all, limit)
-            _list_hint(items, fetch_all, limit)
             emit_list(items, columns, name, output_json,
                       ldif=_ldif_sink(person_map) if ldif else None)
 
@@ -165,7 +163,6 @@ def _resource(
             output_json: bool = typer.Option(False, "--json", help="Print raw JSON instead of a table."),
         ):
             items = _fetch_list(fetch_all, limit)
-            _list_hint(items, fetch_all, limit)
             emit_list(items, columns, name, output_json)
 
     def _fetch_one(guid):

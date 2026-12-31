@@ -26,10 +26,8 @@ from crude_common.config import (
     resolve_base_dn,
 )
 from crude_common.ldif import LdifSink, PersonMap
-from crude_common.output import note_full_page
 from crude_common.writeio import do_write, merge_update, read_data
 from crude_xero.accounting import REPORT_NAMES
-from crude_xero.client import PAGE_SIZE
 from crude_xero.render import emit_list, emit_record
 
 LDIF_HELP = "Output LDIF (inetOrgPerson) instead of a table."
@@ -79,11 +77,6 @@ def _client(*args, **kwargs):
 def _a(label: str) -> str:
     """The indefinite article for a resource label, for readable help text."""
     return "an" if label[:1].lower() in "aeiou" else "a"
-
-
-def _list_hint(items: list, fetch_all: bool, limit: Optional[int]) -> None:
-    """Warn (stderr) when a bare list came back a full page, so more likely exist."""
-    note_full_page(len(items), PAGE_SIZE, fetch_all, limit)
 
 
 def _emit_bytes(content: bytes, out: Optional[str], what: str) -> None:
@@ -213,7 +206,6 @@ def _resource(
             ldif: bool = typer.Option(False, "--ldif", help=LDIF_HELP),
         ):
             items = _fetch_list(where, order, fetch_all, limit)
-            _list_hint(items, fetch_all, limit)
             emit_list(items, columns, name, output_json,
                       ldif=_ldif_sink(person_map) if ldif else None)
 
@@ -228,7 +220,6 @@ def _resource(
             output_json: bool = typer.Option(False, "--json", help="Print raw JSON instead of a table."),
         ):
             items = _fetch_list(where, order, fetch_all, limit)
-            _list_hint(items, fetch_all, limit)
             emit_list(items, columns, name, output_json)
 
     elif list_fn:
@@ -247,7 +238,6 @@ def _resource(
             except Exception as e:
                 typer.echo(f"Error fetching {label}: {e}", err=True)
                 raise typer.Exit(1)
-            _list_hint(items, fetch_all, limit)
             emit_list(items, columns, name, output_json)
 
     def _fetch_one(guid):
@@ -530,7 +520,6 @@ def register(app: typer.Typer) -> None:
         except Exception as e:
             typer.echo(f"Error fetching journals: {e}", err=True)
             raise typer.Exit(1)
-        _list_hint(items, fetch_all, limit)
         emit_list(
             items,
             [("ID", "JournalID"), ("Number", "JournalNumber"),

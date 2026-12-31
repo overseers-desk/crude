@@ -224,14 +224,16 @@ def load_tokens(account, xero_section) -> dict | None:
     The side file is authoritative once it exists. Otherwise the config
     `access_token`/`refresh_token`/`timestamp` are read once as a migration seed,
     written to the side file, and returned. None when no refresh token is found
-    anywhere.
+    anywhere. A side file that is there and cannot be read ends the command with one
+    line naming it: it may hold a login that a new one would replace.
     """
     path = token_store_path(account)
-    if path.exists():
-        try:
-            return json.loads(path.read_text())
-        except (ValueError, OSError):
-            pass
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        pass
+    except OSError:
+        exit_unwritable(path, "read")
     refresh = xero_section.get("refresh_token")
     if not refresh:
         return None
@@ -264,8 +266,9 @@ def save_tokens(account, tokens) -> None:
 def token_lock(account):
     """Hold an exclusive flock on ``<token path>.lock`` for the duration.
 
-    A lock file that cannot be opened for writing (a read-only state directory)
-    ends the command with one line naming it.
+    A lock file that cannot be opened for writing (a read-only state directory), or
+    not be locked (a file system without locks), ends the command with one line
+    naming it.
     """
     path = token_store_path(account)
     lock_path = path.parent / (path.name + ".lock")
@@ -275,10 +278,10 @@ def token_lock(account):
     except OSError:
         exit_unwritable(lock_path)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            exit_unwritable(lock_path, "lock")
         yield
     finally:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        finally:
-            os.close(fd)
+        os.close(fd)        # which gives up the lock

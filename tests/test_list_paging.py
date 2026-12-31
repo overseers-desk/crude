@@ -292,19 +292,37 @@ LISTS = [
 ]
 
 
+def _stamps(newer):
+    """Every site's own names for when a record was made and last changed."""
+    iso = "2026-11-01T00:00:00Z" if newer else "2026-01-01T00:00:00Z"
+    ms = 1_793_491_200_000 if newer else 1_767_225_600_000
+    return {
+        **dict.fromkeys(["updatedOn", "Created", "Modified", "created", "created_time",
+                         "createTime", "updateTime", "dateAdded", "dateModified", "dateCreated",
+                         "dateUpdated", "issueDate", "created_at", "updated_at", "createdAt",
+                         "settledAt", "posted_at", "createdOn", "UpdatedDateUTC",
+                         "CreatedDateUTC", "CreatedDateUtc", "UpdatedDateUtc"], iso),
+        **dict.fromkeys(["createdTime", "modifiedTime"], ms)}
+
+
 @pytest.fixture(params=LISTS, ids=lambda case: f"{case.api.__name__} {case.argv}")
 def listing(request, monkeypatch, tmp_path, capsys):
     """A list over ``n`` records: call it with flags for (the ids shown, stderr)."""
     case = request.param
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
 
-    def run(n, *flags):
-        app = case.api(monkeypatch, [{case.key: i} for i in range(n)])
+    def app_over(n, newer=None):
+        """The app over ``n`` records, ``newer`` the one stamped later than the others."""
+        return case.api(monkeypatch, [{case.key: i, **(_stamps(i == newer) if newer else {})}
+                                      for i in range(n)])
+
+    def run(n, *flags, newer=None):
+        app = app_over(n, newer)
         app([*case.argv.split(), *flags, "--json"], standalone_mode=False)
         out, err = capsys.readouterr()
         return [record[case.key] for record in json.loads(out)], err
 
-    return SimpleNamespace(case=case, run=run)
+    return SimpleNamespace(case=case, run=run, app=app_over)
 
 
 def test_a_plain_call_says_it_stopped(listing):
@@ -335,6 +353,32 @@ def test_a_named_limit_may_be_more_than_the_server_answers_at_once(listing):
     shown, err = listing.run(n, listing.case.flag, str(n - 5))
     assert len(set(shown)) == len(shown) == n - 5
     assert "Stopped" not in err
+
+
+def test_a_limit_of_0_is_no_limit(listing):
+    n = 2 * listing.case.page + 10
+    shown, err = listing.run(n, listing.case.flag, "0")
+    assert sorted(shown) == list(range(n))
+    assert "Stopped" not in err
+
+
+def test_a_limit_below_0_is_refused(listing):
+    from typer.testing import CliRunner
+
+    app = listing.app(5)
+    result = CliRunner().invoke(app, [*listing.case.argv.split(), listing.case.flag, "-5", "--json"])
+    assert result.exit_code != 0 and f"{listing.case.flag} takes a number" in result.output
+
+
+def test_a_bound_does_not_hide_that_a_list_stopped(listing, monkeypatch):
+    """WORLD_AS_OF drops newer records from a page after it was counted."""
+    monkeypatch.setenv("WORLD_AS_OF", "2026-06-01T00:00:00Z")
+    page = listing.case.page
+    if "availability" in listing.case.argv:
+        pytest.skip("a live seat count: the list refuses a bound")
+    shown, err = listing.run(2 * page + 10, newer=page - 5)
+    assert len(shown) <= page
+    assert f"Stopped at {page}; there" in err
 
 
 def test_a_list_shorter_than_a_page_is_whole(listing):
@@ -396,6 +440,58 @@ def test_a_walk_asks_for_no_more_than_its_limit():
 def _json(capsys, app, *argv):
     app([*argv, "--json"], standalone_mode=False)
     return json.loads(capsys.readouterr().out)
+
+
+def test_atdw_asks_for_a_limit_at_once_and_for_all_in_an_order_without_ties(monkeypatch, capsys):
+    from crude_atdw import cli
+    from crude_atdw.client import ATDWClient
+
+    rows, asked = [{"id": i} for i in range(150)], []
+    client = ATDWClient("TOKEN")
+
+    def request(_method, _url, json=None, **_kw):
+        asked.append((json["filter"]["limit"], json["filter"]["order"]))
+        return answer(cut(rows, json["filter"]["skip"], json["filter"]["limit"])[0])
+
+    monkeypatch.setattr(client.session, "request", request)
+    app = wire(monkeypatch, cli, client)
+    every = ("listing", "list", "--scope", "all")
+    assert len(_json(capsys, app, *every, "--limit", "120")) == 120
+    assert asked == [(120, "slug ASC")]
+    asked.clear()
+    assert len(_json(capsys, app, *every, "--all")) == 150
+    assert {order for _limit, order in map(lambda a: (a[0], str(a[1])), asked)} == {
+        "['slug ASC', 'id ASC']"}
+
+
+def test_a_bounded_read_of_several_pages_gives_one_notice(monkeypatch, capsys):
+    monkeypatch.setenv("WORLD_AS_OF", "2026-06-01T00:00:00Z")
+    app = skal(monkeypatch, [{"id": i, "create_date": "2026-01-01 00:00:00",
+                              "write_date": "2026-11-01 00:00:00"} for i in range(250)])
+    app(["member", "list", "--all", "--json"], standalone_mode=False)
+    notices = [line for line in capsys.readouterr().err.splitlines() if "WORLD_AS_OF" in line]
+    assert len(notices) == 1 and "250 mutated" in notices[0]
+
+
+def test_xero_says_it_stopped_after_a_page_of_the_size_asked_for(monkeypatch, capsys):
+    app = xero(monkeypatch, [{"projectId": i} for i in range(250)])
+    app(["project", "list", "--page-size", "100"], standalone_mode=False)
+    out, err = capsys.readouterr()
+    assert "100 project(s) found." in out and "Stopped at 100; there are more" in err
+
+
+def test_wise_transfers_are_read_no_further_than_they_are_taken(monkeypatch):
+    from crude_wise.client import WiseSession
+
+    sess, asked = WiseSession("TOKEN", profile_id=11), []
+
+    def request(_method, _url, params=None, **_kw):
+        asked.append(params["offset"])
+        return answer(cut([{"id": i} for i in range(300)], params["offset"], params["limit"])[0])
+
+    monkeypatch.setattr(sess.session, "request", request)
+    assert next(sess.iter_transfers())["id"] == 0
+    assert asked == [0]
 
 
 def test_deputy_all_ends_when_the_server_ignores_start(monkeypatch, capsys):

@@ -24,7 +24,7 @@ from crude_common.config import (
 from crude_common.ldif import LdifSink, PersonMap
 from crude_common.localtime import format_local, localize, parse_iso_utc
 from crude_common.output import emit_list, emit_record, note_full_page
-from crude_common.paging import read_list, walk
+from crude_common.paging import every_record, read_list, walk
 from crude_common.writeio import do_write, merge_update, read_data
 
 app = typer.Typer(
@@ -404,7 +404,7 @@ def list_availability(
         codes = list(client.product_names()) if all_products else list(dict.fromkeys(product))
         items, longest = [], 0
         for code in codes:
-            if fetch_all or all_products:
+            if all_products or every_record(fetch_all, limit):
                 sessions = client.all_availability(
                     code, from_, to, min_availability=min_availability)
             else:

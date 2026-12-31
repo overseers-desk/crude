@@ -180,7 +180,7 @@ crude-rezdy booking list --json
 
 ### Long lists
 
-On every site, a plain `list` that stops short of the last record says so on stderr (`Stopped at 20; there may be more. ...`), with `--json` as with the table, so the count it prints is not taken for a total. `--all` fetches every record, however many pages that takes, and `--limit N` that many.
+On every site, a plain `list` that stops short of the last record says so on stderr (`Stopped at 20; there may be more. ...`), with `--json` as with the table, so the count it prints is not taken for a total. `--all` fetches every record, however many pages that takes, and `--limit N` that many (`--limit 0` is no limit). Two services stop short of that themselves, and the command says so when they do: Clover serves no more than the first 10000 records of a list (`orders list --since` gets round it), and Sonas's web app no more than the newest 1000 entries of an event's activity log.
 
 ## Airwallex usage (`crude-airwallex`)
 

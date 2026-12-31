@@ -16,9 +16,11 @@ import json as _json
 import time
 
 import requests
+import typer
 
 from crude_common import asof
-from crude_common.output import note_cut
+from crude_common.output import note_cut, note_full_page
+from crude_common.paging import every_record
 
 PRODUCT_BASES = {
     "accounting": "https://api.xero.com/api.xro/2.0/",
@@ -98,8 +100,9 @@ class XeroSession:
 
         Re-reads the side file first: if another process already rotated to a
         still-valid token, adopt it instead of refreshing again (the refresh
-        token held here is spent). Otherwise refresh; on success persist and
-        update in memory, on failure leave the stored token untouched.
+        token held here is spent). One the same as held is not that, whatever its
+        expiry says: Xero has just refused it. Otherwise refresh; on success persist
+        and update in memory, on failure leave the stored token untouched.
 
         The request spends the held refresh token, which Xero accepts for 30
         minutes more, and the reply carries its only successor. So the held tokens
@@ -110,7 +113,8 @@ class XeroSession:
         from crude_xero import auth
         with auth.token_lock(self.account):
             fresh = auth.load_tokens(self.account, {})
-            if fresh and float(fresh.get("expires_at", 0)) - 60 > time.time():
+            if (fresh and float(fresh.get("expires_at", 0)) - 60 > time.time()
+                    and fresh.get("access_token") != self.tokens.get("access_token")):
                 self.tokens = fresh
                 return
             current = fresh or self.tokens
@@ -128,7 +132,13 @@ class XeroSession:
                 "expires_at": now + int(data.get("expires_in", 1800)),
                 "scope": data.get("scope", current.get("scope", "")),
             }
-            auth.save_tokens(self.account, new_tokens)
+            try:
+                auth.save_tokens(self.account, new_tokens)
+            except typer.Exit:
+                typer.echo("That was Xero's new login token. The one stored before it works for "
+                           "30 minutes more: make room, then run any crude-xero command "
+                           "within that time, or `crude-xero auth` after it.", err=True)
+                raise
             self.tokens = new_tokens
 
     def _ensure_token(self) -> None:
@@ -309,7 +319,12 @@ class XeroSession:
         next page would loop forever on the same data. The walk therefore stops
         as soon as a page repeats the previous page's first record: a genuinely
         paged endpoint never does that, an unpaged one always does.
+
+        A first page that came back full is said on stderr to have more behind it,
+        here and not by the caller, whose WORLD_AS_OF bound may drop rows of it.
         """
+        if every_record(False, limit):
+            all_pages, limit = True, None
         results = []
         page = 1
         base = dict(params or {})
@@ -329,6 +344,7 @@ class XeroSession:
             if len(chunk) < page_size:
                 break
             if limit is None and not all_pages:
+                note_full_page(len(chunk), page_size, all_pages, limit)
                 break
             page += 1
         return results[:limit] if limit is not None else results
@@ -345,6 +361,8 @@ class XeroSession:
         page, and `limit` walks to that many records. A call for none of them stops
         at the first page and says on stderr when ``pagination.pageCount`` names more.
         """
+        if every_record(False, limit):
+            all_pages, limit = True, None
         results = []
         only = None if all_pages else page
         number = only or 1
@@ -359,8 +377,7 @@ class XeroSession:
             if only or number >= last or (limit is not None and len(results) >= limit):
                 break
             if limit is None and not all_pages:
-                if page_size is None:
-                    note_cut(len(results), certain=True)
+                note_cut(len(results), certain=True)
                 break
             number += 1
         return results[:limit] if limit is not None else results

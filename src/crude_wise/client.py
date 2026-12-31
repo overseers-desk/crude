@@ -29,7 +29,7 @@ from pathlib import Path
 
 from crude_common import asof
 from crude_common.httpapi import HttpSession
-from crude_common.paging import walk
+from crude_common.paging import each
 
 BASE = "https://api.wise.com"
 SANDBOX_BASE = "https://api.wise-sandbox.com"
@@ -241,7 +241,7 @@ class WiseSession(HttpSession):
             return page if isinstance(page, list) else []
 
         # Wise documents no cap on `limit`, so a short page is not taken for the last.
-        yield from walk(fetch, TRANSFER_PAGE, limit=max_items or None)
+        yield from each(fetch, TRANSFER_PAGE, limit=max_items or None)
 
     def iter_recipients(self, *, params=None, max_items=None):
         p = dict(params or {})

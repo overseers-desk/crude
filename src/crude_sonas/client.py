@@ -687,17 +687,18 @@ class SonasClient:
         self._ensure()
         return self.read_pub("categories", [self.tenant], collection="categories")
 
-    def event_ids_matching(self, selector: dict) -> list:
-        """Every event id matching ``selector`` (a Mongo query), including the
-        date-less enquiries that ``eventsByDateRange`` (and thus ``event list``)
-        cannot see.
+    def event_ids_matching(self, selector: dict) -> tuple:
+        """Every event id matching ``selector`` (a Mongo query) and how many they are,
+        including the date-less enquiries that ``eventsByDateRange`` (and thus
+        ``event list``) cannot see.
 
         Read from the ``EventList`` table, which keeps to booked and cancelled
         events unless the selector names a ``status`` (docs/sonas.md §6.1), so a
         selector that names none is sent with all of them. Read-only: a
         subscription, never a method call.
         """
-        return self._tabular_ids("EventList", _of_any_status(selector))[0]
+        ids, _count = self._tabular_ids("EventList", _of_any_status(selector))
+        return ids, len(ids)
 
     def events_matching(self, selector: dict) -> tuple:
         """The events that ``event_ids_matching`` finds, with the fields of the web
@@ -708,7 +709,7 @@ class SonasClient:
     def iter_all_event_ids(self, statuses=range(8)) -> list:
         """Every event id whose status is in ``statuses`` (the export path's
         enumeration)."""
-        return self.event_ids_matching({"status": {"$in": list(statuses)}})
+        return self.event_ids_matching({"status": {"$in": list(statuses)}})[0]
 
     # -- method calls (writes, and the few read-methods) ----------------
 

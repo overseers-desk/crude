@@ -40,6 +40,7 @@ from crude_xero.auth import (
     loopback_authorize,
     manual_authorize,
     save_tokens,
+    token_lock,
 )
 from crude_xero.client import XeroClient, XeroError, XeroSession
 
@@ -282,6 +283,8 @@ def auth(
     if not xero.get("redirect_uri"):
         typer.echo(f"No [xero] redirect_uri set; using {redirect_uri} (register it on the app).")
     client_secret = xero.get("client_secret")
+    with token_lock(account()):
+        pass        # a state directory that takes no token is known before the consent
     try:
         if manual:
             grant = manual_authorize(client_id, redirect_uri, scopes,
@@ -295,7 +298,10 @@ def auth(
         typer.echo(f"Error: auth failed: {e}", err=True)
         raise typer.Exit(1)
     tokens = _durable_tokens(grant)
-    save_tokens(account(), tokens)
+    # Under the lock, or a refresh going on in another command could write the tokens it
+    # read before over these.
+    with token_lock(account()):
+        save_tokens(account(), tokens)
     typer.echo("Authorized. Connected organisations:")
     try:
         conns = list_connections(tokens["access_token"])

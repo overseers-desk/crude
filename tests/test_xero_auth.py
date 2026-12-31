@@ -2,8 +2,8 @@
 
 These pin the durable-token-store invariants: the 60s expiry skew, the
 refresh that persists rotated tokens on success and never clobbers the stored
-token on failure, the concurrent-rotation "adopt" path that skips the single-use
-grant, the config->side-file migration seed (including the naive-timestamp =
+token on failure, the concurrent-rotation "adopt" path that skips the grant,
+the config->side-file migration seed (including the naive-timestamp =
 already-expired rule), the 0600 round-trip, and the authorize-URL shape. The
 token store is redirected into a tmp dir by pointing `$XDG_STATE_HOME` there,
 and the token endpoint / grant are monkeypatched, so nothing reaches the network.
@@ -73,7 +73,7 @@ def test_refresh_success_persists_rotated_tokens(token_dir, monkeypatch):
     before = time.time()
     xs._refresh()
 
-    # The single-use refresh token was spent.
+    # The held refresh token was spent.
     assert grant_args["refresh_token"] == "old-ref"
     assert grant_args["client_id"] == "client-id"
     # In-memory tokens rotated, with a fresh ~30-minute window.
@@ -120,6 +120,48 @@ def test_refresh_adopts_newer_side_file_token_without_granting(token_dir, monkey
     xs._refresh()
 
     assert xs.tokens == newer  # adopted the side-file token, no grant
+
+
+def test_refresh_saves_the_side_file_tokens_before_it_spends_them(token_dir, monkeypatch):
+    # Another process rotated since this one started, and that token has expired too:
+    # it is the newer refresh token that is spent, and must not be lost on the way.
+    newer = {"access_token": "acc-2", "refresh_token": "ref-2", "obtained_at": 0,
+             "expires_at": time.time() - 10, "scope": "openid"}
+    auth.save_tokens("acct", newer)
+    xs = _session({"access_token": "acc-1", "refresh_token": "ref-1",
+                   "expires_at": time.time() - 9999})
+    seen = []
+
+    def fake_grant(client_id, refresh_token, client_secret=None):
+        seen.append((refresh_token, auth.load_tokens("acct", {})))
+        raise XeroAuthError("no reply")
+
+    monkeypatch.setattr(auth, "refresh_token_grant", fake_grant)
+    with pytest.raises(XeroAuthError):
+        xs._refresh()
+    assert seen == [("ref-2", newer)]
+
+
+def test_a_401_refreshes_a_token_that_looks_unexpired(token_dir, monkeypatch):
+    # The clock may be wrong, or Xero may have ended the token early.
+    held = {"access_token": "acc", "refresh_token": "ref", "obtained_at": time.time(),
+            "expires_at": time.time() + 1500, "scope": "openid"}
+    auth.save_tokens("acct", held)
+    xs = _session(dict(held))
+    xs.tenant_id = "TENANT"
+    monkeypatch.setattr(auth, "refresh_token_grant", lambda *a, **k: {
+        "access_token": "acc-new", "refresh_token": "ref-new", "expires_in": 1800})
+    sent = []
+
+    def request(_method, _url, headers=None, **_kw):
+        sent.append(headers["Authorization"])
+        ok = headers["Authorization"] == "Bearer acc-new"
+        return SimpleNamespace(status_code=200 if ok else 401, ok=ok, headers={}, content=b"{}",
+                               text="", json=lambda: {"Contacts": [{"ContactID": "C1"}]})
+
+    monkeypatch.setattr(xs.session, "request", request)
+    assert xs.paginate("accounting", "Contacts") == [{"ContactID": "C1"}]
+    assert sent == ["Bearer acc", "Bearer acc-new"]
 
 
 def test_refresh_token_grant_invalid_grant_raises(monkeypatch):

@@ -142,6 +142,7 @@ class DeputyClient(HttpSession):
         search: dict = None,
         sort: dict = None,
         join: list = None,
+        page: int = PAGE_MAX,
         start: int = 0,
         limit: int = None,
     ) -> list:
@@ -149,4 +150,4 @@ class DeputyClient(HttpSession):
         return walk(
             lambda count, offset: self.query_resource(
                 obj, search=search, sort=sort, join=join, start=offset, max_=count),
-            PAGE_MAX, offset=start, limit=limit, id_key="Id", short_page_ends=True)
+            page, offset=start, limit=limit, id_key="Id", short_page_ends=True)

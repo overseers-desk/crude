@@ -129,7 +129,7 @@ def register(app: typer.Typer) -> None:
             raise typer.Exit(1)
         try:
             items = _assets().list_assets(
-                key, page=page, page_size=limit, order_by=order_by,
+                key, page=page, page_size=limit or None, order_by=order_by,
                 all_pages=fetch_all, limit=None if fetch_all else limit)
         except typer.Exit:
             raise

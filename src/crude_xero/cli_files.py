@@ -22,7 +22,7 @@ from typing import Optional
 import typer
 
 from crude_common.writeio import do_write, merge_update, read_data
-from crude_xero.cli_accounting import _emit_bytes, _list_hint
+from crude_xero.cli_accounting import _emit_bytes
 from crude_xero.render import emit_list, emit_record
 
 # Shared columns for the two association list views (by file, by object).
@@ -85,7 +85,6 @@ def _resource(
             except Exception as e:
                 typer.echo(f"Error fetching {label}: {e}", err=True)
                 raise typer.Exit(1)
-            _list_hint(items, fetch_all, limit)
             emit_list(items, columns, name, output_json)
 
     if get_fn:

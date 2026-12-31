@@ -22,6 +22,7 @@ from rich.table import Table
 
 from crude_common import asof
 from crude_common.output import emit_list, emit_record, note_full_page
+from crude_common.paging import every_record
 from crude_common.writeio import do_write, read_data
 from crude_common.config import (
     account,
@@ -129,7 +130,8 @@ def _resource(spec) -> typer.Typer:
     def _list_body(filter_, expand, limit, all_, output_json, ldif):
         try:
             items = _client().resources.list(
-                seg, expand=expand, filters=filter_, limit=limit, all_pages=all_)
+                seg, expand=expand, filters=filter_, limit=limit,
+                all_pages=every_record(all_, limit))
         except CloverError as e:
             typer.echo(f"Error fetching {name}: {e}", err=True)
             raise typer.Exit(1)
@@ -258,7 +260,8 @@ def _g_list(
 ):
     """List any resource collection, auto-selecting columns."""
     try:
-        items = _client().resources.list(segment, expand=expand, filters=filter_, limit=limit, all_pages=all_)
+        items = _client().resources.list(segment, expand=expand, filters=filter_, limit=limit,
+                                         all_pages=every_record(all_, limit))
     except CloverError as e:
         typer.echo(f"Error fetching {segment}: {e}", err=True)
         raise typer.Exit(1)

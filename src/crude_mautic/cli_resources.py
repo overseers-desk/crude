@@ -28,6 +28,7 @@ from crude_common import asof
 from crude_common.config import s, site_timezone
 from crude_common.localtime import format_local, localize
 from crude_common.output import emit_list, emit_record, note_full_page
+from crude_common.paging import every_record
 from crude_mautic.client import MauticError, unescape_results
 
 # Records a plain list fetches.
@@ -88,7 +89,8 @@ def _fail(what: str, e: Exception):
 def _fetch(sess, path: str, entity: str, fetch_all: bool, limit: Optional[int], **how) -> list:
     """The records a list verb shows: LIST_LIMIT of them, --limit, or with --all every one."""
     wanted = LIST_LIMIT if limit is None else limit
-    items = sess.fetch(path, entity, limit=None if fetch_all else wanted, **how)
+    items = sess.fetch(path, entity, limit=None if every_record(fetch_all, limit) else wanted,
+                       **how)
     note_full_page(len(items), LIST_LIMIT, fetch_all, limit)
     return items
 

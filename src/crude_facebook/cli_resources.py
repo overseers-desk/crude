@@ -18,6 +18,7 @@ from crude_common import asof
 from crude_common.config import site_timezone
 from crude_common.localtime import format_local, localize, parse_iso_utc
 from crude_common.output import emit_list, emit_record, note_full_page
+from crude_common.paging import every_record
 from crude_common.writeio import do_write
 from crude_facebook.client import (
     FB_COMMENT_FIELDS,
@@ -92,7 +93,7 @@ def post_list(
     sess = _session()
     edge = "scheduled_posts" if scheduled else "published_posts"
     bound = asof.world_as_of()
-    wanted = None if fetch_all else POST_LIMIT if limit is None else limit
+    wanted = None if every_record(fetch_all, limit) else POST_LIMIT if limit is None else limit
     try:
         if bound is None:
             items = list(sess.iter_edge(
