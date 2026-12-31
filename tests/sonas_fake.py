@@ -14,7 +14,10 @@ client:
   events unless the selector names a ``status`` (§5);
 - the data publication of a table answers the web app's request, and delivers
   nothing to one of another form; a row carries the fields asked for (§5);
-- a document the client already holds is not sent again, only what it lacks.
+- a document the client already holds is not sent again, only the fields it lacks:
+  the others keep the value they first came with, as in Meteor's merge of them;
+- an event's activity log is sent to 1000 entries at most, which is as many as the
+  web app asks for (§6.1).
 
 Waiting for a message that is not coming moves the fake's own clock, so a drain
 costs a test no time. Every record is made up.
@@ -73,6 +76,8 @@ def matches(doc, selector):
             continue
         if "$in" in want and have not in want["$in"]:
             return False
+        if "$ne" in want and have == want["$ne"]:
+            return False
         if "$gte" in want and (ms(have) is None or ms(have) < ms(want["$gte"])):
             return False
         if "$lt" in want and (ms(have) is None or ms(have) >= ms(want["$lt"])):
@@ -89,6 +94,10 @@ class FakeSonas:
         self.rate = None         # (calls, seconds) the rate limiter allows, or no limit
         self.window = [0.0, 0]   # when its current window began, and the calls in it
         self.token_ended = False   # a login that resumes the cached token is refused
+        self.fails = {}          # method -> the error it is answered with
+        self.silent = set()      # methods that are never answered
+        self.dies = set()        # methods at which the connection is lost
+        self.late = set()        # publications that send their documents after `ready`
         self.declared = None     # the version the connection has declared
         self.called = []         # (method, params) of every app method that ran
         self.inbox = deque()     # messages the client has yet to read
@@ -133,7 +142,10 @@ class FakeSonas:
 
     def recv(self):
         if self.inbox:
-            return json.dumps(self.inbox.popleft())
+            message = self.inbox.popleft()
+            if message is None:
+                raise OSError("websocket connection lost")
+            return json.dumps(message)
         self.now += self.timeout
         raise socket.timeout
 
@@ -151,6 +163,11 @@ class FakeSonas:
 
     def on_method(self, m):
         name, params = m["method"], m["params"]
+        if name in self.dies:
+            self.inbox.append(None)
+            return
+        if name in self.silent:
+            return
         wait = self.over_the_rate()
         if wait is not None:
             self.say(msg="ping", id="HEARTBEAT")
@@ -158,6 +175,9 @@ class FakeSonas:
                         "Error, too many requests. Please slow down. You must wait "
                         f"{wait:.0f} seconds before trying again.",
                         details={"timeToReset": wait * 1000})
+            return
+        if name in self.fails and "user" not in params[0]:
+            self.refuse(m, *self.fails[name])
             return
         if name == "login" and self.token_ended and "resume" in params[0]:
             self.refuse(m, 403, "You've been logged out by the server. Please log in again.")
@@ -197,9 +217,13 @@ class FakeSonas:
             self.say(msg="nosub", id=m["id"], error={
                 "error": 404, "reason": f"Subscription '{name}' not found"})
             return
-        for collection, doc_id, fields in handler(*m["params"]):
+        docs = handler(*m["params"])
+        if name in self.late:
+            self.say(msg="ready", subs=[m["id"]])
+        for collection, doc_id, fields in docs:
             self.publish(m["id"], collection, doc_id, fields)
-        self.say(msg="ready", subs=[m["id"]])
+        if name not in self.late:
+            self.say(msg="ready", subs=[m["id"]])
 
     def publish(self, sub_id, collection, doc_id, fields):
         self.published.setdefault(sub_id, []).append((collection, doc_id))
@@ -208,7 +232,7 @@ class FakeSonas:
             self.held[collection, doc_id] = dict(fields)
             self.say(msg="added", collection=collection, id=doc_id, fields=fields)
             return
-        new = {k: v for k, v in fields.items() if held.get(k) != v}
+        new = {k: v for k, v in fields.items() if k not in held}
         if new:
             held.update(new)
             self.say(msg="changed", collection=collection, id=doc_id, fields=new)
@@ -246,7 +270,7 @@ class FakeSonas:
         return self.docs("categories", list(self.collections["categories"]))
 
     def pub_eventActivities(self, _event_id, limit):
-        return self.docs("activities", list(self.collections["activities"])[-limit:])
+        return self.docs("activities", list(self.collections["activities"])[-min(limit, 1000):])
 
     def pub_tabular_genericPub(self, table, *asked):
         return [] if table in ("UserList", "EventList") else self.rows(table, *asked)
@@ -266,11 +290,13 @@ class FakeSonas:
                 for collection, i, doc in self.docs(TABLES[table][0], ids)
                 if matches({**doc, "_id": i}, selector)]
 
-    def pub_tabular_getInfo(self, table, selector, _sort, skip, limit, _search, _refresh=0):
+    def pub_tabular_getInfo(self, table, selector, sort, skip, limit, _search, _refresh=0):
         if table == "EventList":
             selector = {"status": {"$in": BOOKED_OR_CANCELLED}, **selector}
         docs = self.collections[TABLES[table][0]]
         found = [i for i, doc in docs.items() if matches({**doc, "_id": i}, selector)]
+        for path, _asc in reversed(sort):
+            found.sort(key=lambda i: str(dig(docs[i], path) or ""))
         page = found[skip:skip + min(limit, self.ID_CAP)]
         count = len(found)
         if table in UNCOUNTED:

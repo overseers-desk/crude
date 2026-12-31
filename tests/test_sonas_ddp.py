@@ -78,15 +78,37 @@ def test_an_index_page_without_a_version_is_named_as_the_reason(sonas, monkeypat
 
 
 def test_a_rate_limited_write_waits_as_long_as_sonas_asks(sonas):
-    sonas.rate = (3, 7.0)      # used up by connecting
-    run("activity", "verify", "A1")
+    sonas.rate = (3, 23.0)      # used up by connecting
+    out = run("activity", "verify", "A1").output
+    assert "Sonas asks for a pause: eventVerifyActivity goes again in 23 s." in out
     assert sonas.called == [("eventVerifyActivity", [{"activityId": "A1"}])]
-    assert sonas.now > 7.0
+    assert 23.0 < sonas.now < 26.0
     assert {"msg": "pong", "id": "HEARTBEAT"} in sonas.sent
 
 
+def test_a_wait_beyond_all_patience_is_not_begun(sonas):
+    sonas.rate = (3, 3600.0)
+    assert "too-many-requests" in refused("activity", "verify", "A1")
+    assert sonas.now < 5 and sonas.methods().count("eventVerifyActivity") == 1
+
+
+def test_a_read_is_not_held_up_by_a_limit_on_the_declaration(sonas):
+    sonas.collections["events"] = {"E1": {"status": 0}}
+    honest = sonas.over_the_rate
+    sonas.over_the_rate = lambda: 60.0 if sonas.methods()[-1] == "setClientVersion" else honest()
+    run("activity", "list", "E1")
+    assert sonas.now < 15 and sonas.methods().count("setClientVersion") == 1
+
+
+@pytest.mark.parametrize("fate", ["silent", "dies"])
+def test_a_write_with_no_answer_is_not_sent_again(sonas, fate):
+    getattr(sonas, fate).add("eventVerifyActivity")      # it may have run
+    refused("activity", "verify", "A1")
+    assert sonas.methods().count("eventVerifyActivity") == 1
+
+
 def test_a_write_stays_refused_when_the_rate_limit_does_not_lift(sonas):
-    sonas.rate = (3, 1e9)
+    sonas.over_the_rate = lambda: 2.0 if "eventVerifyActivity" in sonas.methods() else None
     assert "too-many-requests" in refused("activity", "verify", "A1")
     assert sonas.called == []
     assert sonas.methods().count("eventVerifyActivity") == 6
@@ -119,6 +141,32 @@ def test_a_rate_limit_that_does_not_lift_is_not_taken_for_a_stale_token(sonas):
     assert all("resume" in login for login in _logins(sonas))
 
 
+def test_a_server_error_is_not_taken_for_a_stale_token(sonas):
+    _cache_a_session()
+    sonas.fails["login"] = (500, "Internal server error")
+    assert "Internal server error" in refused("activity", "verify", "A1")
+    assert ["resume" in login for login in _logins(sonas)] == [True]
+
+
+def test_a_connection_lost_on_resuming_is_not_taken_for_a_stale_token(sonas):
+    _cache_a_session()
+    sonas.dies.add("login")
+    assert "connection lost" in refused("activity", "verify", "A1")
+    assert ["resume" in login for login in _logins(sonas)] == [True]
+
+
+@pytest.mark.parametrize("said, advice", [
+    ("We have sent you an email with a code. Enter it below.", "crude cannot send Sonas a code yet"),
+    ("We have sent you an email with a link.", "Open the newest link"),
+])
+def test_a_login_to_be_verified_says_what_can_be_done(sonas, monkeypatch, said, advice):
+    monkeypatch.setattr(sonas, "method_login", None, raising=False)
+    sonas.on_method = lambda m, honest=sonas.on_method: (
+        sonas.refuse(m, "verification-error", said) if m["method"] == "login" else honest(m))
+    out = refused("activity", "verify", "A1")
+    assert said in out and advice in out and len(_logins(sonas)) == 1
+
+
 def test_a_refused_token_is_answered_with_a_password_login(sonas):
     _cache_a_session()
     sonas.token_ended = True
@@ -134,6 +182,18 @@ def test_set_source_takes_the_source_by_name(sonas):
     run("event", "set-source", "E1", "--source", "wedding expo")
     assert sonas.called == [("eventUpdateGeneralSection", [
         {"modifier": {"$set": {"enquiryData.sourceId": "EXPO"}}, "eventId": "E1"}])]
+
+
+def test_set_source_keeps_to_the_sources_the_venue_still_offers(sonas):
+    sonas.collections["categories"] = {
+        "OLD": {"name": "Wedding Expo", "tag": "enquiry_source", "status": 3},
+        "NEW": {"name": "Wedding Expo", "tag": "enquiry_source", "status": 1},
+        "GONE": {"name": "Yellow Pages", "tag": "enquiry_source", "status": 3}}
+    run("event", "set-source", "E1", "--source", "wedding expo")
+    assert sonas.called[0][1][0]["modifier"] == {"$set": {"enquiryData.sourceId": "NEW"}}
+    assert "no enquiry source named 'Yellow Pages'" in refused(
+        "event", "set-source", "E1", "--source", "Yellow Pages")
+    assert run("event", "leads", "--source", "Yellow Pages").output.startswith("0 lead(s)")
 
 
 def test_set_source_changes_nothing_for_an_unknown_source(sonas):
@@ -154,6 +214,16 @@ def test_activity_json_says_which_entries_are_verified(sonas):
     }
     entries = json.loads(run("activity", "list", "E1", "--json").output)
     assert [(e["_id"], e["verified"]) for e in entries] == [("A1", False), ("A2", True)]
+
+
+def test_the_activity_log_stops_where_sonas_does_and_says_so(sonas):
+    sonas.collections["events"] = {"E1": {"status": 0}}
+    sonas.collections["activities"] = {
+        f"A{i}": {"text": "x", "createdAt": {"$date": i}} for i in range(1500)}
+    for asked in (["--all"], ["--limit", "1200"]):
+        out = run("activity", "list", "E1", *asked).output
+        assert "Stopped at the newest 1000" in out and "1000 activity(s)." in out
+    assert sonas.subs("eventActivities") == [["E1", 1000]] * 2
 
 
 # ---- event leads: every lead of a source, the enquiries among them ------------
@@ -248,6 +318,19 @@ def test_a_lead_the_pages_left_out_is_read_on_its_own(leads):
 
 CATALOG = [(name, table) for name, _help, table, _pub, _columns in cli.CATALOG]
 
+# The filter and the order each page of the web app asks for (docs/sonas.md §6.4). Its
+# pages of services and packages open on the active ones, and list all at "All".
+ACTIVE = {"deleted": {"$ne": True}}
+PAGES = {
+    "SuppliersList": (ACTIVE, [["contactData.companyName", "asc"]]),
+    "ServiceList": ({}, [["name", "asc"]]),
+    "DrinksList": ({}, [["type", "asc"], ["name", "asc"]]),
+    "PackageList": ({}, [["name", "asc"]]),
+    "TemplatesList": ({}, [["name", "asc"]]),
+    "VenueList": ({}, [["name", "asc"]]),
+    "UserList": ({}, [["profile.lastname", "asc"]]),
+}
+
 
 def stock(sonas, table, ids):
     """Records of a table: each field its list carries, and one that it does not."""
@@ -260,12 +343,17 @@ def stock(sonas, table, ids):
 def test_a_catalog_list_makes_the_web_apps_request(sonas, resource, table):
     stock(sonas, table, ["R1", "R2"])
     rows = json.loads(run(resource, "list", "--json").output)
-    pub, _collection, fields = TABLES[table]
+    (selector, sort), (pub, _collection, fields) = PAGES[table], TABLES[table][:3]
     first, *more = sonas.subs("tabular_getInfo")
-    assert first == [table, {}, [], 0, 50, None, 0]
+    assert first == [table, selector, sort, 0, 50, None, 0]
     assert len(more) == (table in UNCOUNTED)      # one more, to see that nothing follows
-    assert sonas.subs(pub) == [[table, ["R1", "R2"], {f: 1 for f in fields}, {}]]
+    assert sonas.subs(pub) == [[table, ["R1", "R2"], {f: 1 for f in fields}, selector]]
     assert rows == [{**{f: f"{f} of {i}" for f in fields}, "_id": i} for i in ("R1", "R2")]
+    # The documents are asked for while the subscription to their ids stands.
+    listed = next(m for m in sonas.sent if m.get("name") == "tabular_getInfo")
+    asked = next(m for m in sonas.sent if m.get("name") == pub)
+    ended = next(m for m in sonas.sent if m["msg"] == "unsub" and m["id"] == listed["id"])
+    assert sonas.sent.index(listed) < sonas.sent.index(asked) < sonas.sent.index(ended)
 
 
 @pytest.mark.parametrize("resource, table", CATALOG)
@@ -297,23 +385,25 @@ def test_the_user_list_includes_whoever_is_signed_in(users):
     rows = json.loads(run("user", "list", "--json").output)
     assert [r["profile"]["firstname"] for r in rows] == ["Ann", "Me"]
     assert [set(r) for r in rows] == [{"_id", "profile", "lastLogin"}] * 2
-    assert json.loads(run("user", "get", "ME", "--json").output)["roleNotes"] == "the rest"
+
+
+def test_get_says_that_the_signed_in_user_may_be_shown_in_part(users):
+    users.collections["users"]["ME"]["profile"]["mobile"] = "sent with neither"
+    out = run("user", "get", "ME").output
+    assert "crude is signed in as this user" in out and "the rest" in out
+    assert "signed in" not in run("user", "get", "U1").output
 
 
 def test_what_came_with_the_login_is_not_taken_for_an_answer(users):
     users.pub_usersWithLastLogin = lambda *_asked: []
-    out = run("user", "list").output
-    assert "Sonas listed 2 user(s) and delivered 0" in out
-    users.collections["users"] = {}
-    out = run("user", "get", "ME").output
-    assert "Sonas sent nothing of this user beyond what came with the login" in out
+    assert "Sonas listed 2 user(s) and delivered 0" in run("user", "list").output
 
 
 def test_the_categories_come_from_their_own_publication(sonas):
     sonas.collections["categories"] = {
         f"C{i}": {"name": f"Source {i}", "tag": "enquiry_source"} for i in range(60)}
     out = run("category", "list").output
-    assert "50 category(s)." in out and "Stopped at 50; there may be more. Pass --all" in out
+    assert "50 category(s)." in out and "Stopped at 50; there are more. Pass --all" in out
     assert sonas.subs("categories") == [["TENANT"]] and sonas.subs("tabular_getInfo") == []
     assert len(json.loads(run("category", "list", "--all", "--json").output)) == 60
     assert json.loads(run("category", "get", "C7", "--json").output)["name"] == "Source 7"
@@ -327,6 +417,73 @@ def suppliers(sonas):
         "S1": {"contactData": {"companyName": "Fern Florist"}},
         "S2": {"contactData": {"companyName": "The Band"}}}
     return sonas
+
+
+def test_a_deleted_supplier_is_not_listed_as_a_current_one(suppliers):
+    suppliers.collections["suppliers"]["S0"] = {
+        "contactData": {"companyName": "Closed Caterer"}, "deleted": True}
+    out = run("supplier", "list").output
+    assert "2 supplier(s)." in out and "Closed Caterer" not in out
+    assert json.loads(run("supplier", "get", "S0", "--json").output)["deleted"] is True
+
+
+def test_a_deleted_service_is_listed_as_deleted(sonas):
+    sonas.collections["services"] = {"V1": {"name": "Catering", "deleted": True},
+                                     "V2": {"name": "Bar"}}
+    rows = json.loads(run("service", "list", "--json").output)
+    assert [(r["name"], r.get("deleted")) for r in rows] == [("Bar", None), ("Catering", True)]
+
+
+def _many_suppliers(sonas, n):
+    sonas.collections["suppliers"] = {
+        f"S{i}": {"contactData": {"companyName": f"Company {i:03d}"}} for i in range(n)}
+
+
+def test_a_list_that_ends_where_the_page_does_is_not_said_to_go_on(sonas):
+    _many_suppliers(sonas, 50)
+    assert "Stopped" not in run("supplier", "list").output
+    _many_suppliers(sonas, 51)
+    assert "Stopped at 50; there are more." in run("supplier", "list").output
+
+
+def test_documents_that_come_late_are_still_shown(suppliers):
+    suppliers.late.add("tabular_genericPub")
+    out = run("supplier", "list").output
+    assert "Fern Florist" in out and "Warning" not in out
+
+
+def test_rows_that_sonas_counts_and_does_not_list_are_missed(sonas):
+    _many_suppliers(sonas, 250)
+    honest = sonas.pub_tabular_getInfo
+
+    def first_page_only(table, selector, sort, skip, *rest):
+        [(collection, i, record)] = honest(table, selector, sort, skip, *rest)
+        return [(collection, i, {**record, "ids": record["ids"] if not skip else []})]
+
+    sonas.pub_tabular_getInfo = first_page_only
+    out = run("supplier", "list", "--all").output
+    assert "100 supplier(s)." in out
+    assert "Sonas counts 250 supplier(s) and listed 100 of them" in out
+
+
+def test_no_list_of_ids_is_not_an_empty_list(leads):
+    leads.pub_tabular_getInfo = lambda *_asked: []
+    for command in (["supplier", "list"], ["event", "leads", "--source", "Wedding Expo"]):
+        assert "Sonas sent no answer for the rows of" in refused(*command)
+
+
+def test_a_supplier_added_during_the_walk_is_no_error(sonas):
+    _many_suppliers(sonas, 150)
+    honest = sonas.pub_tabular_getInfo
+
+    def growing(table, selector, sort, skip, *rest):
+        if skip:
+            sonas.collections["suppliers"]["NEW"] = {"contactData": {"companyName": "AAA"}}
+        return honest(table, selector, sort, skip, *rest)
+
+    sonas.pub_tabular_getInfo = growing
+    rows = json.loads(run("supplier", "list", "--limit", "101", "--json").output)
+    assert [r["contactData"]["companyName"] for r in rows] == [f"Company {i:03d}" for i in range(101)]
 
 
 def test_an_empty_publication_is_told_from_a_refused_one(suppliers):

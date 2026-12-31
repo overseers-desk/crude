@@ -81,6 +81,13 @@ register_claude_command(app)
 CATALOG_LIMIT = 50
 ACTIVITY_LIMIT = 50
 
+# CategoryStatusEnum: Active, Suggested 2, Hidden 3 (docs/sonas.md §6.3).
+CATEGORY_ACTIVE = 1
+
+# The most entries of an event's activity log that the web app ever asks for
+# (docs/sonas.md §6.1), and so crude.
+ACTIVITY_MOST = 1000
+
 
 def _make_client(config: dict):
     from crude_sonas.client import SonasClient
@@ -424,8 +431,11 @@ def _catalog_list(read, columns: List[Tuple[str, str]], output_json: bool, what:
     if info["missing"]:
         typer.echo(f"Warning: Sonas listed {listed} {what}(s) and delivered {len(rows)}: "
                    f"{info['why_missing']} (docs/sonas.md §6.4).", err=True)
+    if (fetch_all or search) and (info["count"] or 0) > listed:
+        typer.echo(f"Warning: Sonas counts {info['count']} {what}(s) and listed {listed} of "
+                   "them; run this again.", err=True)
     if info["more"] and limit is None:
-        note_cut(listed)
+        note_cut(listed, certain=info["count"] is not None)
     if search:
         found = [r for r in rows if _matches(r, search)]
         summary = f"{len(found)} of {len(rows)} record(s) match {search!r}."
@@ -663,11 +673,16 @@ def _enquiry_sources(client) -> list:
     return [c for c in client.read_categories() if c.get("tag") == "enquiry_source"]
 
 
-def _resolve_enquiry_source_id(client, source: str) -> str:
+def _resolve_enquiry_source_id(client, source: str, offered: bool = False) -> str:
     """Resolve a ``--source`` to its category id: an exact id match, else a
     case-insensitive name match among the ``enquiry_source`` categories. Errors
-    (listing the available sources) on no match or an ambiguous name."""
+    (listing the available sources) on no match or an ambiguous name.
+
+    ``offered`` keeps to the sources the web app's own form offers, the active ones:
+    a venue hides the ones it no longer wants set (docs/sonas.md §6.3)."""
     sources = _enquiry_sources(client)
+    if offered:
+        sources = [c for c in sources if c.get("status", CATEGORY_ACTIVE) == CATEGORY_ACTIVE]
     for c in sources:
         if c.get("_id") == source:
             return source
@@ -949,7 +964,7 @@ def event_set_source(
     enquiryData.sourceId), which `event leads` counts by."""
     client = _client()
     try:
-        source_id = _resolve_enquiry_source_id(client, source)
+        source_id = _resolve_enquiry_source_id(client, source, offered=True)
         client.call("eventUpdateGeneralSection",
                     {"modifier": {"$set": {"enquiryData.sourceId": source_id}},
                      "eventId": event_id})
@@ -1682,7 +1697,7 @@ def service_booking_list(
 def _selected_options(client, service_id: str, option_specs: List[str]) -> list:
     """Expand ``optionId[:qty]`` specs against the service's option docs into
     SelectedOptionSchema objects (docs/sonas.md §6.1)."""
-    service, _sent = client.read_record("service", service_id, "services")
+    service, _whole = client.read_record("service", service_id, "services")
     if service is None:
         typer.echo(f"Error: service {service_id} not found.", err=True)
         raise typer.Exit(1)
@@ -2041,30 +2056,28 @@ def activity_list(
     event_id: str = typer.Argument(..., help="Event document id."),
     limit: Optional[int] = typer.Option(
         None, "--limit", help=f"Newest entries to fetch (default {ACTIVITY_LIMIT})."),
-    fetch_all: bool = typer.Option(False, "--all", help="Fetch every entry (ignores --limit)."),
+    fetch_all: bool = typer.Option(
+        False, "--all", help=f"Fetch every entry, the newest {ACTIVITY_MOST} at most (ignores --limit)."),
     output_json: bool = typer.Option(False, "--json", help="Print raw JSON."),
 ):
     """List an event's activity log (eventActivities publication, collection
     `activities`). Entries carry a readable `text`. The Verified column shows the
     verification date, empty for unverified; --json adds `verified`, true or
     false, to each entry."""
-    # The publication takes only how many of the newest entries to send, so --all
-    # asks for more until it is sent fewer than it asked for.
-    wanted = 500 if fetch_all else ACTIVITY_LIMIT if limit is None else limit
+    wanted = (ACTIVITY_MOST if fetch_all else ACTIVITY_LIMIT if limit is None
+              else min(limit, ACTIVITY_MOST))
     client = _client()
     _require_event(client, event_id)
     try:
-        while True:
-            acts = client.read_pub("eventActivities", [event_id, wanted],
-                                   collection="activities")
-            if not fetch_all or len(acts) < wanted:
-                break
-            wanted *= 4
+        acts = client.read_pub("eventActivities", [event_id, wanted], collection="activities")
     except Exception as e:
         typer.echo(f"Error fetching activities: {e}", err=True)
         raise typer.Exit(1)
     finally:
         client.close()
+    if len(acts) == ACTIVITY_MOST and (fetch_all or limit != ACTIVITY_MOST):
+        typer.echo(f"Stopped at the newest {ACTIVITY_MOST}, as many as Sonas's web app "
+                   "lists; there may be older ones.", err=True)
     note_full_page(len(acts), ACTIVITY_LIMIT, fetch_all, limit)
     acts = _asof_filter(acts, "activity")
     acts.sort(key=lambda a: (a.get("createdAt") or {}).get("$date", 0)
@@ -2401,14 +2414,14 @@ def _make_catalog_app(label: str, help_text: str, columns: List[Tuple[str, str]]
     ):
         _catalog_list(read, columns, output_json, label, limit, fetch_all, search)
 
-    @sub.command("get", help=f"Show one {label}, every field of it.")
+    @sub.command("get", help=f"Show one {label}, as the web app's page of it reads it.")
     def _get(
         record_id: str = typer.Argument(..., help=f"{label} document id."),
         output_json: bool = typer.Option(False, "--json", help="Print raw JSON."),
     ):
         client = _client()
         try:
-            record, sent = read_one(client, record_id)
+            record, whole = read_one(client, record_id)
         except Exception as e:
             typer.echo(f"Error fetching {label} {record_id}: {e}", err=True)
             raise typer.Exit(1)
@@ -2418,9 +2431,10 @@ def _make_catalog_app(label: str, help_text: str, columns: List[Tuple[str, str]]
             typer.echo(f"Error: {label} {record_id} not found, or not open to this account.",
                        err=True)
             raise typer.Exit(1)
-        if not sent:
-            typer.echo(f"Warning: Sonas sent nothing of this {label} beyond what came with "
-                       "the login, so fields may be missing.", err=True)
+        if not whole:
+            typer.echo(f"Warning: crude is signed in as this {label}. Sonas does not send "
+                       "again what it sent at the login, so some fields may be shown in part.",
+                       err=True)
         _emit_record(asof.current_state(record, f"this {label} record"), output_json)
 
     return sub
@@ -2466,7 +2480,7 @@ def _categories(client, count: Optional[int]) -> tuple:
     """The categories, which one publication serves whole, as `_catalog_list` reads."""
     rows = client.read_categories()
     return rows[:count], {"more": count is not None and len(rows) > count,
-                          "missing": [], "why_missing": None}
+                          "count": len(rows), "missing": [], "why_missing": None}
 
 
 def _category(client, record_id: str) -> tuple:

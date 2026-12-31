@@ -329,6 +329,8 @@ def test_a_named_limit_is_what_was_asked_for(listing):
 
 
 def test_a_named_limit_may_be_more_than_the_server_answers_at_once(listing):
+    if listing.case.argv == "activity list E1":
+        pytest.skip("Sonas lists 1000 entries at most, and says so: tests/test_sonas_ddp.py")
     n = 2 * listing.case.page + 1100     # past every API's page here
     shown, err = listing.run(n, listing.case.flag, str(n - 5))
     assert len(set(shown)) == len(shown) == n - 5

@@ -23,6 +23,7 @@ import secrets
 import socket
 import ssl
 import struct
+import sys
 import time
 import urllib.request
 import json as _json
@@ -47,35 +48,46 @@ EPOCH_1900_MS = -2208988800000
 EPOCH_2100_MS = 4102444800000
 
 # A method call refused for coming too fast is sent again after the wait Sonas
-# names, bounded so that one call cannot hang the command.
+# names, so many times at most, and while its waits come to no more seconds than its
+# patience. A wait that would is not begun.
 RATE_LIMIT_RETRIES = 5
-RATE_LIMIT_WAIT_CAP = 60.0
+RATE_LIMIT_PATIENCE = 120.0
 RATE_LIMIT_WAIT_UNNAMED = 10.0
 
 # tabular_getInfo answers with at most this many ids, however many are asked for.
 TABULAR_PAGE = 100
 
 # The list pages of the web app that crude reads (docs/sonas.md §6.4): the data
-# publication of each table, the collection it fills, and the fields the table is
-# defined with. The app names those fields in every request, and so does crude: a
-# request for every field can bring back what no list shows, a user's login data
-# among it.
-Table = namedtuple("Table", "pub collection fields")
+# publication of each table, the collection it fills, the fields the table is defined
+# with, and the order and the filter its page asks for. The app names the fields in
+# every request, and so does crude: a request for every field can bring back what no
+# list shows, a user's login data among it.
+#
+# A row of SuppliersList does not say whether the supplier is deleted, so the list
+# keeps to the page's own filter and leaves the deleted out. Services and packages do
+# say, and are listed all, as the page lists them with its filter at "All".
+Table = namedtuple("Table", "pub collection fields sort selector", defaults=([], {}))
 TABLES = {
-    "SuppliersList": Table("tabular_genericPub", "suppliers", ["contactData", "tenantId"]),
+    "SuppliersList": Table(
+        "tabular_genericPub", "suppliers", ["contactData", "tenantId"],
+        [["contactData.companyName", "asc"]], {"deleted": {"$ne": True}}),
     "ServiceList": Table("tabular_genericPub", "services", [
         "name", "types", "availableIn", "availableInTypes", "includedInTypes",
-        "tenantId", "deleted"]),
+        "tenantId", "deleted"], [["name", "asc"]]),
     "DrinksList": Table("tabular_genericPub", "drinks", [
-        "type", "name", "description", "measure", "minimum", "price"]),
+        "type", "name", "description", "measure", "minimum", "price"],
+        [["type", "asc"], ["name", "asc"]]),
     "PackageList": Table("tabular_genericPub", "price-lists", [
-        "deleted", "name", "type", "availableVenueIds"]),
+        "deleted", "name", "type", "availableVenueIds"], [["name", "asc"]]),
     "TemplatesList": Table("tabular_genericPub", "templates", [
-        "type", "name", "subject", "venueId"]),
+        "type", "name", "subject", "venueId"], [["name", "asc"]]),
     "VenueList": Table("tabular_genericPub", "venues", [
-        "name", "initials", "address", "capacity", "tenantId", "colours"]),
+        "name", "initials", "address", "capacity", "tenantId", "colours"], [["name", "asc"]]),
     "UserList": Table("usersWithLastLogin", "users", [
-        "profile", "permissionData", "emails", "lastLogin", "lastLoginType"]),
+        "profile", "permissionData", "emails", "lastLogin", "lastLoginType"],
+        [["profile.lastname", "asc"]]),
+    # In no order, as `event export` has read it from the start: most enquiries have no
+    # date, and a page's order by one that is missing is not the same twice.
     "EventList": Table("eventsComposite", "events", [
         "status", "date", "enquiryData", "heldOnDate", "confirmedDate", "reference", "type",
         "sectionStatus", "packageId", "foodProductMenuId", "currentMain",
@@ -210,11 +222,12 @@ def _declare_version(conn):
 
     Sonas refuses the app's methods, so every write, from a connection that has
     not named the version it serves. Reads and the login are not held to it, so
-    a declaration that fails must not stop them: what went wrong is kept in
-    ``conn["undeclared"]``, for the refusal of a write to give as its reason.
+    a declaration that fails must not stop them, nor hold them up for long: what
+    went wrong is kept in ``conn["undeclared"]``, for the refusal of a write to
+    give as its reason.
     """
     try:
-        ddp_call(conn, "setClientVersion", [{"version": served_version()}])
+        ddp_call(conn, "setClientVersion", [{"version": served_version()}], patience=10)
     except Exception as e:
         conn["undeclared"] = str(e) or type(e).__name__
 
@@ -263,13 +276,14 @@ def _pump(conn, done, timeout):
         raise TimeoutError("DDP pump timed out")
 
 
-def ddp_call(conn, method, params, timeout=30):
+def ddp_call(conn, method, params, timeout=30, patience=RATE_LIMIT_PATIENCE):
     """Call a method and return its result, or raise RuntimeError with the
     server's error object.
 
     A call refused for coming too fast has not run (docs/sonas.md §2), so it is
     sent again once the wait Sonas names is over. The wait is spent reading the
-    socket, which keeps the server's heartbeat answered.
+    socket, which keeps the server's heartbeat answered. No other call is ever sent
+    twice: one with no answer may have run.
     """
     for retries_left in range(RATE_LIMIT_RETRIES, -1, -1):
         value, error = _call_once(conn, method, params, timeout)
@@ -278,7 +292,14 @@ def ddp_call(conn, method, params, timeout=30):
         refused = RuntimeError(error)
         if error_code(refused) != "too-many-requests" or not retries_left:
             raise refused
-        _drain(conn, _rate_limit_wait(error))
+        wait = _rate_limit_wait(error)
+        patience -= wait
+        if patience < 0:
+            raise refused
+        if wait > 3:
+            print(f"Sonas asks for a pause: {method} goes again in {wait:.0f} s.",
+                  file=sys.stderr)
+        _drain(conn, wait)
 
 
 def error_code(e: RuntimeError):
@@ -348,7 +369,7 @@ def _rate_limit_wait(error: dict) -> float:
     details = error.get("details")
     ms = details.get("timeToReset") if isinstance(details, dict) else None
     wait = math.ceil(ms / 1000) if isinstance(ms, (int, float)) else RATE_LIMIT_WAIT_UNNAMED
-    return min(max(wait, 1), RATE_LIMIT_WAIT_CAP)
+    return max(wait, 1)
 
 
 # ----------------------------------------------------------------------
@@ -522,33 +543,37 @@ class SonasClient:
 
     def read_by_id(self, name: str, params: list, collection: str, ids: list) -> tuple:
         """The documents of ``ids`` from a publication that was asked for them, in that
-        order, and whether it sent anything.
+        order; the ids of those the connection held before; and whether the
+        publication sent anything.
 
         The server does not send again what the connection already holds, and that is
-        the signed-in user's own document from the login on. So the documents are
-        taken from the store once the publication is ready, where that one is found
-        whatever the publication did.
+        the signed-in user's own document from the login on: a field that came with it
+        stays as it came. So the documents are taken from the store once the
+        publication is ready, where that one is found whatever the publication did.
         """
         self._ensure()
-        held = self.conn["store"].setdefault(collection, {})
-        before = {i: dict(held[i]) for i in ids if i in held}
+        store = self.conn["store"].setdefault(collection, {})
+        held = {i: dict(store[i]) for i in ids if i in store}
         sid = ddp_sub(self.conn, name, params, timeout=30)
         _drain(self.conn, 2)
-        docs = {i: dict(held[i]) for i in ids if i in held}
+        docs = {i: dict(store[i]) for i in ids if i in store}
         ddp_unsub(self.conn, sid)
-        return [dict(doc, _id=i) for i, doc in docs.items()], docs != before
+        return [dict(doc, _id=i) for i, doc in docs.items()], set(held), docs != held
 
     def read_tabular(self, table: str, *, selector: dict = None, sort: list = None,
                      skip: int = 0, limit: int = 50) -> tuple:
         """The rows of a table in ``TABLES``, the first ``limit`` of them or, with
         None, every one, read as the web app reads them (docs/sonas.md §5): a page
-        of ids, then their documents, which carry the table's own fields.
+        of ids, then their documents, which carry the table's own fields. The filter
+        and the order are those of the table's page unless given.
 
-        Returns ``(rows, info)`` with ``info = {more, missing, why_missing}``:
-        whether rows may follow these, the ids that came with no document, and what
-        the data publication did instead of sending one.
+        Returns ``(rows, info)`` with ``info = {more, count, missing, why_missing}``:
+        whether rows may follow these; Sonas's count of the rows, or None for a table
+        it does not count; the ids that came with no document; and what the data
+        publication did instead of sending one.
         """
-        selector = selector or {}
+        page = TABLES[table]
+        selector = page.selector if selector is None else selector
         docs, shortfalls = {}, []
 
         def read_docs(ids):
@@ -557,58 +582,72 @@ class SonasClient:
             if shortfall:
                 shortfalls.append(shortfall)
 
-        ids = self._tabular_ids(table, selector, sort=sort, skip=skip, limit=limit,
-                                on_page=read_docs)
+        ids, count = self._tabular_ids(
+            table, selector, sort=page.sort if sort is None else sort, skip=skip,
+            limit=limit, on_page=read_docs)
         rows = [docs[i] for i in ids if i in docs]
-        return rows, {"more": len(ids) == limit, "missing": [i for i in ids if i not in docs],
+        return rows, {"more": len(ids) == limit and (count is None or count > skip + len(ids)),
+                      "count": count, "missing": [i for i in ids if i not in docs],
                       "why_missing": shortfalls[0] if shortfalls else None}
 
     def _tabular_ids(self, table, selector, *, sort=None, skip=0, limit=None,
-                     on_page=None) -> list:
-        """The ids of the rows ``selector`` matches, every one or ``limit`` of them.
-        ``on_page`` is called with each page of them while its subscription stands.
+                     on_page=None) -> tuple:
+        """The ids of the rows ``selector`` matches, every one or ``limit`` of them,
+        and Sonas's count of the rows, or None for a table it does not count.
+        ``on_page`` is called with each page of ids while its subscription stands.
 
         ``tabular_getInfo`` publishes a page of ids into ``tabular_records``, with a
         count. A short page that reaches the count is the last, where the table is
         one that is counted (docs/sonas.md §5). Otherwise the walk goes on to a page
-        that brings nothing. A full page of ids sent before means the rest cannot be
-        had, and is an error: the ids so far would read as all of them.
+        that brings nothing. No record at all, or a whole page of ids sent before, means
+        the rest cannot be had, and is an error: the ids so far would read as all.
         """
         self._ensure()
         store = self.conn["store"]
-        seen, ended = set(), False
+        seen, count, ended = set(), None, False
 
-        def fetch(count, offset):
-            nonlocal ended
+        def fetch(wanted, offset):
+            nonlocal count, ended
             if ended:
                 return []
+            # Past the first page a whole one is asked for, whatever is still wanted: a
+            # row added meanwhile shifts the others, and a page of one could then be a
+            # row that was sent before.
+            asked = wanted if offset == skip else TABULAR_PAGE
             store.pop("tabular_records", None)
             # The trailing 0 is the app's own refresh counter.
             sid = ddp_sub(self.conn, "tabular_getInfo",
-                          [table, selector, sort or [], offset, count, None, 0])
+                          [table, selector, sort or [], offset, asked, None, 0])
             _drain(self.conn, 1)
-            rec = next(iter(store.get("tabular_records", {}).values()), {})
-            ids, found = rec.get("ids") or [], rec.get("recordsFiltered")
+            record = next(iter(store.get("tabular_records", {}).values()), None)
+            if record is None:
+                ddp_unsub(self.conn, sid)
+                raise RuntimeError(f"Sonas sent no answer for the rows of {table}"
+                                   + (f" past the first {offset}" if offset else ""))
+            ids = record.get("ids") or []
             fresh = not seen.issuperset(ids)
             seen.update(ids)
             if fresh and on_page:
                 on_page(ids)
             ddp_unsub(self.conn, sid)
-            if ids and not fresh and len(ids) == count:
+            if not fresh and len(ids) == TABULAR_PAGE:
                 raise RuntimeError(f"asked for the rows of {table} past the first {offset}, "
                                    "Sonas sent ones it had sent before")
-            ended = (table not in UNCOUNTED and found is not None
-                     and len(ids) < count and offset + len(ids) >= found)
+            if table not in UNCOUNTED:
+                count = record.get("recordsFiltered")
+                ended = (count is not None and len(ids) < asked
+                         and offset + len(ids) >= count)
             return ids
 
-        return walk(fetch, TABULAR_PAGE, offset=skip, limit=limit)
+        ids = walk(fetch, TABULAR_PAGE, offset=skip, limit=limit)
+        return ids, count
 
     def _tabular_docs(self, table, ids, selector) -> tuple:
         """The rows of ``ids`` from a table's data publication, and None or, when some
         did not come, what it did."""
-        pub, collection, fields = TABLES[table]
+        pub, collection, fields = TABLES[table][:3]
         try:
-            docs, sent = self.read_by_id(
+            docs, _held, sent = self.read_by_id(
                 pub, [table, ids, dict.fromkeys(fields, 1), selector], collection, ids)
         except RuntimeError as e:
             return [], f"{pub} refused the request: {e}"
@@ -618,12 +657,12 @@ class SonasClient:
         return rows, f"{pub} published {len(rows)} of the {len(ids)} asked for"
 
     def read_record(self, pub: str, record_id: str, collection: str) -> tuple:
-        """One document, whole, from the publication behind the page that shows it,
-        which takes its id; None when there is none. Also whether the publication sent
-        anything: the signed-in user's own document is there without it, but may then
-        be no more than the login brought."""
-        docs, sent = self.read_by_id(pub, [record_id], collection, [record_id])
-        return (docs[0] if docs else None), sent
+        """One document from the publication behind the page that shows it, which takes
+        its id, or None when there is none; and whether it is all that publication
+        sends. The signed-in user's own document is not: its fields are as the login
+        sent them, and are there even if the publication sends nothing."""
+        docs, held, _sent = self.read_by_id(pub, [record_id], collection, [record_id])
+        return (docs[0] if docs else None), record_id not in held
 
     def list_events(self, from_: str = None, to: str = None, tz=None) -> list:
         """Events whose date falls in [from, to] (default all time), the days read
@@ -658,7 +697,7 @@ class SonasClient:
         selector that names none is sent with all of them. Read-only: a
         subscription, never a method call.
         """
-        return self._tabular_ids("EventList", _of_any_status(selector))
+        return self._tabular_ids("EventList", _of_any_status(selector))[0]
 
     def events_matching(self, selector: dict) -> tuple:
         """The events that ``event_ids_matching`` finds, with the fields of the web

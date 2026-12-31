@@ -156,7 +156,7 @@ What Deputy keeps, and what it does not (checked on a live install, October 2026
 
 ## crude-sonas (app.sonas.events)
 
-Sonas wedding-venue software. Credentials in `[sonas]` (`username`, `password_hash` = the SHA-256 hex of the password; optional `fingerprint`, `tenant`). Sonas has no public API; crude speaks its Meteor DDP backend directly. A session lasts 25 hours and is resumed from a cached token; the login after that needs no email while Sonas still trusts this machine at this location. Otherwise the login is refused and Sonas emails the account a verification link, valid four hours: opening the newest one once restores it, and that takes a person with the account's mailbox (the protocol and what was observed are in the crude repo docs/sonas.md §3).
+Sonas wedding-venue software. Credentials in `[sonas]` (`username`, `password_hash` = the SHA-256 hex of the password; optional `fingerprint`, `tenant`). Sonas has no public API; crude speaks its Meteor DDP backend directly. A session lasts 25 hours and is resumed from a cached token; the login after that needs no email while Sonas still trusts this machine at this location. Otherwise the login is refused and Sonas emails the account. Opening a link in that email once restores it, and that takes a person with the account's mailbox; the web app has since come to ask for a code from the email instead, which crude cannot send yet (docs/sonas.md §3 in the crude repo).
 
     crude-sonas event list [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--status <name|number>]
     crude-sonas event leads --source <name|categoryId> [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--status <name|number>] [--list] [--json]   # count enquiries by lead source, by enquiry date
@@ -210,7 +210,7 @@ Sonas wedding-venue software. Credentials in `[sonas]` (`username`, `password_ha
     crude-sonas terms create <eventId> --data '<doc-json>'             # doc: name,text,required,type,category,channel; puts a policy to the couple (decoded, untrialed)
     crude-sonas terms answer <termsId> --answer Accepted|Rejected [--yes]  # alters contract state (decoded, untrialed)
     crude-sonas terms delete <termsId> [--yes]                         # alters contract state (decoded, untrialed)
-    crude-sonas activity list <eventId> [--limit N] [--all] [--json]   # --json: verified true|false on each entry
+    crude-sonas activity list <eventId> [--limit N] [--all] [--json]   # the newest 1000 at most; --json: verified true|false on each entry
     crude-sonas activity verify <activityId>
     crude-sonas activity verify-all <eventId>
     crude-sonas availability list [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]
@@ -249,7 +249,7 @@ The finance, mail, and terms writes ship uncalled (they touch finance/Xero, send
 
 Appointment --type takes a name or number: ShowAround, Meeting, Holiday, OpenDay, ItemDelivery, Tasting, Maintenance, PhotoShoot, Accommodation, Ceremony, InternalMeeting, CustomAppointment1-3, RegularEvent. An InternalMeeting with no --event link is a plain staff-calendar entry; the customer appointment types send reminder mail. Commands marked unverified have their payloads decoded but were never trial-called; see docs/sonas.md §6 before relying on them.
 
-`<catalog>` is one of the catalog resources: supplier, service, drinks-package, package, template, category, venue, user. `template list` returns templates of every kind, including the T&C/policy bodies a couple signs (the policy is a venue template, not a per-event record; type 8 on the current Sonas build, the same value for every venue since Sonas is one multi-tenant app). All catalog resources are read-only except `template`, which also has `edit` (templateUpdate; a Mongo modifier over body/subject/name/style). A list carries the fields of the web app's own list, and --search matches a case-insensitive substring in any of them; `get` shows the whole record.
+`<catalog>` is one of the catalog resources: supplier, service, drinks-package, package, template, category, venue, user. `template list` returns templates of every kind, including the T&C/policy bodies a couple signs (the policy is a venue template, not a per-event record; type 8 on the current Sonas build, the same value for every venue since Sonas is one multi-tenant app). All catalog resources are read-only except `template`, which also has `edit` (templateUpdate; a Mongo modifier over body/subject/name/style). A list carries the fields of the web app's own list, and --search matches a case-insensitive substring in any of them; `get` shows the record as the web app's page of it reads it. `supplier list` leaves deleted suppliers out; services and packages are listed with their `deleted`.
 
 ## crude-xero (xero.com)
 

@@ -13,18 +13,20 @@ crude (1.9.0) unstable; urgency=medium
     those booked or cancelled, which leaves out every open enquiry. With --list
     or --json it reads the leads a page at a time, not one by one.
   * crude-sonas: the catalog lists ask for their records as Sonas's web app
-    does. They had come back empty since July 2026 (suppliers, services, drinks
-    packages, packages, templates, venues, users, categories). A list carries
-    the fields the web app's own list does, and `get` shows the whole record.
-    If a record still does not arrive, the command says what the server did.
-    Untested against Sonas.
+    does. Those tried since July 2026 (categories, packages, services, drinks
+    packages) had come back empty. A list carries the fields of the web app's
+    own, in its order, and `supplier list` leaves deleted suppliers out as it
+    does; --search looks in those fields. `get` reads what the page of one
+    record does. If a record does not arrive, the command says what the server
+    did. Not tried with a login yet.
   * crude-sonas: each connection declares the version of Sonas's web app that
     Sonas is serving, as the web app does. Sonas had come to refuse every
     write without it (`<method>.outdatedClient`). Sonas takes the declaration;
     no write has been tried with it yet.
   * crude-sonas: new verb `event set-source <eventId> --source <name|id>`, the
     lead source `event leads` counts by. `activity list --json` says
-    `verified` true or false on each entry. A call refused for coming too fast
+    `verified` true or false on each entry, and --all is new there: the newest
+    1000, as many as Sonas's web app lists. A call refused for coming too fast
     is sent again after the wait Sonas names.
   * crude-xero: a token refresh is sent only once its result can be saved, so a
     full disk or a read-only state directory no longer costs the refresh token

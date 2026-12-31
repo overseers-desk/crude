@@ -31,7 +31,10 @@ Built and live-verified **[live]**:
   the `message`/`document`/`terms` reads, `activity`, T2 scheduling
   (`appointment` lifecycle; `availability` and `tasting` reads), and the T3
   catalog reads. Every [live]-marked write verb was trialed per the §11 policy
-  on a throwaway enquiry.
+  on a throwaway enquiry. That was on v4.58.6, in June 2026. Sonas has since come
+  to refuse writes from a client that names no version (§2) and to deliver no
+  catalog records to crude's requests (§6.4); what crude does about either has
+  not been run with a login (§11).
 
 Shipped uncalled (**[chunk]**: payload shapes decoded statically, never
 invoked): the finance, mail, terms, availability-write, tasting-booking, and
@@ -75,8 +78,10 @@ Out of scope (§8): reviews, platform-contracts, workflows, forms, `document add
   `too-many-requests` ("You must wait N seconds") **[reported from a bulk run in the
   web app, 2026-11]**. Meteor's limiter refuses a call before it runs and gives the wait
   in the error's `details.timeToReset`, in ms **[read from Meteor 2.16's source]**, so
-  `ddp_call` waits it out and sends the call again, five times at most. That holds for
-  the calls that connect too: whether the limiter counts them is not known.
+  `ddp_call` says so, waits it out and sends the call again, five times at most and
+  while its waits come to no more than two minutes. That holds for the calls that
+  connect too, since whether the limiter counts them is not known; the declaration of
+  the version waits ten seconds at most, as only a write needs it.
 - **Version coupling**: Meteor autoupdate (`meteor_autoupdate_clientVersions`) hot-pushes
   a matched client to browsers and force-reloads stale ones; the outdated-client refusal
   above is a separate check on the version a client declares. A standalone DDP client
@@ -128,7 +133,16 @@ What Sonas does with a login **[live]**, observed on app v4.64.2, 2026-11-20:
   address, and its link still verifies the location whose login created the
   record.
 
-The last point is why each install mints its own fingerprint
+**The link may be gone.** The web app now signs in with a code **[app 4.66.3]**. On
+`verification-error` it asks for six digits from the email ("We have sent you an email
+with a code to verify this location & device. Enter it below to sign in. It is valid
+for 1 hour.") and calls `login` again with the same arguments and
+`verificationCode: "<code>"`; a wrong one is refused with `verification-code-error`. Its
+sign-in page no longer deals with a link. Whether the email still carries one is not
+known. crude cannot send a code: where only that would do, a machine that Sonas does
+not trust yet cannot log in, and `sonas_login` says so.
+
+The last point of the list is why each install mints its own fingerprint
 (`client.device_fingerprint`, kept as `sonas_fingerprint` beside the token; a
 `[sonas] fingerprint` in the config overrides it). Up to 1.8.0 every install
 sent one built-in constant. Two machines on one account then undid each other's
@@ -146,9 +160,10 @@ whose address changes should expect the email again until that is known.
 
 `sonas_login` raises on `verification-error` with Sonas's own sentence in the
 message. A `too-many-requests` rate limiter also exists, which the cached resume
-token avoids. `sonas_resume` takes only a refusal of the token for a stale one, not
-the limiter's nor a lost connection, since what follows a stale token is a password
-login and what may follow that is the email.
+token avoids. What follows a stale token is a password login, and what may follow that
+is the email. So `sonas_resume` does not take the limiter's refusal, an error of the
+server's own (500) or a lost connection for one. Any other refusal it does: what Sonas
+answers to a token whose session has ended has not been recorded.
 
 ---
 
@@ -178,8 +193,9 @@ login token. crude auto-discovers `tenantId` from the logged-in user record
   with two EJSON dates. Some publications ship sparse field sets; pass a Mongo
   **projection object** where the pub accepts one (a projection passed as a *list*
   fails with `Match failed`).
-- **The aldeed:tabular two-step** drives every list view (`*List`, etc.), and crude
-  sends what the web app sends **[app 4.66.3]**:
+- **The aldeed:tabular two-step** drives every list view (`*List`, etc.). crude makes
+  the two calls as the web app does **[app 4.66.3]**, for the filter and order that the
+  table's page asks for (§6.4):
   1. `tabular_getInfo(tableName, selector, sort, skip, limit, searchTerm, refreshKey)` →
      publishes one doc into `tabular_records` with `{ids:[...], recordsTotal,
      recordsFiltered}`. It answers at most 100 ids however many `limit` asks for, so
@@ -206,8 +222,9 @@ login token. crude auto-discovers `tenantId` from the logged-in user record
     others follow **[read from the package's source, 2.2.2-rc and 3.0; 2.1 adds the one
     always]**. For the other tables both are the count of the selector's rows. So crude
     walks an uncounted table (`client.UNCOUNTED`) to a page that brings nothing, and
-    any other to a short page that reaches the count. A full page of ids it already has
-    ends the command with an error, since the ids so far would read as all of them.
+    any other to a short page that reaches the count, and warns when it was sent fewer
+    rows than counted. No `tabular_records` document, or a full page of ids it already
+    has, ends the command with an error, since the ids so far would read as all of them.
   - **A table can narrow the selector it is sent.** `EventList` merges it over
     `{status: {$in: [1, 2, 5, 6]}}`, the booked and cancelled events, so a selector that
     names no `status` leaves out every enquiry, date-held event and exhausted lead.
@@ -215,9 +232,10 @@ login token. crude auto-discovers `tenantId` from the logged-in user record
   - **Coming restriction.** aldeed:tabular 2.1.4, 2.2.2-rc.4 and 3.0.0-rc.8, all of
     2026-12-27, let a client's selector and sort name only fields the table is
     defined with, and answer any other with the error `tabular-not-allowed` **[read from
-    the package's changelog and source; no sign yet that Sonas runs one of these]**. The
-    selectors crude sends stay allowed: `EventList` is defined with `status` and
-    `enquiryData`, and the others are sent empty.
+    the package's changelog and source; no sign yet that Sonas runs one of these]**. What
+    crude sends stays allowed for `EventList`, which is defined with `status` and
+    `enquiryData`. `SuppliersList` is not defined with the `deleted` that its page filters
+    by, so there the web app itself would have to change first.
 - **Unsub discipline.** Meteor dedupes identical `(name, params)` subscriptions per
   connection: re-subscribing after locally clearing the store returns nothing.
   `ddp_unsub(sid)` after collecting, so a later identical read (e.g.
@@ -251,7 +269,8 @@ param is the event doc's `documents` id array, carried by `eventBasicInfo`
 but not by `eventsByDateRange`), `eventLayouts(eventId)`,
 `eventTables(eventId)`, `eventMessages(eventId)` **[live]** (collection
 `messages` plus the attachment `files` docs),
-`eventActivities(eventId, limit)` **[live]** (collection `activities`),
+`eventActivities(eventId, limit)` **[live]** (collection `activities`; the newest
+`limit` entries, and the web app never asks for more than 1000 **[app 4.66.3]**),
 `eventActivitiesCount(eventId)`, `guests(eventId)` **[live]** (collection `guests`),
 `enquiryData(eventId)`, `tastingBookingsForEvent(eventId)`, `eventPricesAndDrinks(eventId)`.
 
@@ -550,7 +569,9 @@ at once. `category list` and `get` read it too, not the `CategoriesList` table. 
 `categoryUpdateTag({categoryId, newName})`, `categoryDeleteTag({categoryId})`,
 `categoryRestoreTag({categoryId})`, `categoryMergeTag({srcId, destId})`,
 `categoryCheckTagUsage({categoryId})` (read). `categoryTag` ∈ `enquiry_source`,
-`heard_about_us`, `reason_not_booked`, `other_venues`.
+`heard_about_us`, `reason_not_booked`, `other_venues`. `status` is 1 Active,
+2 Suggested or 3 Hidden, and the web app's forms offer the active ones **[app 4.66.3]**,
+as `event set-source` does. `event leads` counts by any.
 
 Leads by source: `event leads` counts enquiries whose `enquiryData.sourceId` is
 a given `enquiry_source` category (resolved from its name), by enquiry date
@@ -578,10 +599,9 @@ with its `queryLines`) drive `report list`/`get`; `reports(venueId)` (pub);
 
 ### 6.4 Catalog & config (T3)
 
-`crude-sonas <resource> list` reads the list page the web app has for it (§5), and
-`get` the publication behind the page of one record, which takes the record's id and
-sends the document whole **[app 4.66.3]**. The fields a list carries are in
-`client.TABLES`.
+`crude-sonas <resource> list` reads the table of the web app's page for it (§5), and
+`get` the publication that the page of one record reads, which takes its id **[app
+4.66.3]**. The fields of a list, its filter and its order are in `client.TABLES`.
 
 | resource | table | data pub | collection | one record |
 |---|---|---|---|---|
@@ -594,6 +614,17 @@ sends the document whole **[app 4.66.3]**. The fields a list carries are in
 | `user` | `UserList` | `usersWithLastLogin` | `users` | `user` |
 
 `category` reads the `categories(tenantId)` publication for both (§6.3).
+
+**Deleted records.** The pages of suppliers, services and packages open on the active
+ones, with the selector `{deleted: {$ne: true}}`. crude lists suppliers like that, since
+a row of `SuppliersList` does not carry `deleted` and a deleted one would pass for
+current. A service or package carries it, and crude lists them all with a Deleted
+column, as those pages do at "All". `get` shows any. The page of templates is one
+venue's; crude sends no venue, which the table's definition reads as every venue the
+account may see.
+
+What a record's publication sends is the server's to decide and has not been seen: it
+should hold what the page shows, a service's options and a template's body among it.
 
 From July 2026 up to 1.8.1 these lists came back empty: the ids arrived and no
 document did (`CategoriesList` 2026-07-24; `PackageList`, `ServiceList` and
@@ -610,9 +641,12 @@ counts), so crude's `--search` reads every row and filters them client-side, ove
 fields a list carries.
 
 The server does not send again what the connection already holds, and that is the
-logged-in user's own `users` doc from the login on. So `read_by_id` takes documents from
-the store, not only from what is newly sent, and says whether anything was sent at all:
-without that, a publication that answers nothing would seem to deliver this one user.
+logged-in user's own `users` doc from the login on: a field that came with it stays as
+it came, even where the later publication has more of it. So `read_by_id` takes
+documents from the store, not only from what is newly sent. It also says which were
+held before, for `user get` to warn that this one may be shown in part, and whether
+anything was sent at all, or a publication that answers nothing would seem to deliver
+this one user.
 
 `template` is the one catalog resource with a write verb. `template edit`
 (`templateUpdate({templateId, modifier})` **[live]**) applies a Mongo modifier
@@ -871,14 +905,19 @@ retires them together.
   `calendarEventDelete` had worked from crude before, so the check came with a
   later release. crude now declares the version Sonas serves on every connection, as
   the web app does, and Sonas takes it (§2). No write has been tried since:
-  `crude-sonas activity verify <activityId>` on an entry already verified, which
-  only re-stamps its date, shows whether they are accepted.
+  `crude-sonas activity verify <activityId>` shows whether they are accepted. Take an
+  entry that this account has already verified: only its date is stamped again, where
+  another person's name might be replaced.
 - `event leads` has named every status in its selector since the undercount of §6.3
   was found. `event export` reads the whole account with the same status selector
   **[live]**; the leads count itself has not been checked against a source whose
   number of leads is known, nor `eventsComposite` read from crude: when it delivers
   nothing the command says so and reads the leads one by one.
 - T3 catalog reads were live in June 2026 and delivered no rows from July on. They now
-  send the web app's own requests (§6.4), which have not been run from crude:
-  `crude-sonas package list` shows whether the rows arrive. The catalog write-method
-  args remain unconfirmed.
+  make the web app's own calls (§6.4), which have not been run from crude:
+  `crude-sonas package list` shows whether the rows arrive, `crude-sonas user list` the
+  same for the other publication, and `crude-sonas service get <id> --json` whether one
+  record comes with its `options`. The catalog write-method args remain unconfirmed.
+- Logging in from a machine Sonas does not trust: the web app enters a code, which crude
+  cannot (§3). `XDG_STATE_HOME=$(mktemp -d) crude-sonas venue list` makes a new device of
+  this one and leaves its trust alone; the email then shows whether a link still comes.
