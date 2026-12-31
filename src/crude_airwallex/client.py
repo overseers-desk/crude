@@ -177,8 +177,9 @@ class AirwallexSession(HttpSession):
         """
         def fetch(bookmark):
             data = self._get(path, params={**(params or {}), "page": bookmark or 0})
-            following = data.get("page_after") if isinstance(data, dict) else None
-            return _items(data), following or None
+            items = _items(data)
+            following = data.get("page_after") if items and isinstance(data, dict) else None
+            return items, following or None
 
         yield from each_page(fetch)
 

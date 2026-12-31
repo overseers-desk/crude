@@ -55,28 +55,34 @@ class CoreAPI:
         """
         asof.check_window_start(from_)
         whole = every_record(all_pages, limit)
+        until, cutoff = _instant(to, "--to") if to else None, asof.world_as_of()
+        if cutoff is not None:
+            # The end is exclusive and in whole seconds, and the cutoff itself is still in.
+            latest = cutoff + timedelta(seconds=1)
+            until = min(until or latest, latest)
         entries = self._history({"currency": currency} if currency else {},
-                                from_, asof.clamp_upper_iso(to))
+                                _instant(from_, "--from") if from_ else None, until)
+        if cutoff is not None:
+            entries = (entry for entry in entries
+                       if (parse_iso_utc(entry.get("posted_at")) or cutoff) <= cutoff)
         items = list(islice(entries, None if whole else PAGE_SIZE if limit is None else limit))
         note_full_page(len(items), PAGE_SIZE, whole, limit)
         return asof.bound_records(items, "posted_at", what="balance entry")
 
-    def _history(self, params, from_, to):
-        """Yield the entries posted from ``from_`` until ``to``, either of them None.
+    def _history(self, params, first, until):
+        """Yield the entries posted from ``first`` until ``until``, either of them None.
 
         Airwallex gives a call without dates the last 7 days, unless it asks for its pages
         by bookmark, which gives it the whole history. Between two dates it answers for
         7 days at most, so a longer range is read as several, the latest first.
         """
         path = "/api/v1/balances/history"
-        until = _instant(to, "--to") if to else None
-        if from_ is None:
+        if first is None:
             for entry in self.session.paginate_cursor(path, params=params):
                 posted = parse_iso_utc(entry.get("posted_at"))
                 if until is None or (posted and posted < until):
                     yield entry
             return
-        first = _instant(from_, "--from")
         # A day ahead, so that a clock which is slow leaves nothing out.
         end = until or datetime.now(timezone.utc) + timedelta(days=1)
         while end > first:

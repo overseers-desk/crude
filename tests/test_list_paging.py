@@ -9,12 +9,14 @@ Rezdy lists that do not page are in test_rezdy_paging.py. Every record is made u
 """
 
 import json
+import random
 import re
 import time
 from collections import namedtuple
 from types import SimpleNamespace
 
 import pytest
+import typer
 
 from rezdy_fake import FakeRezdy
 from sonas_fake import FakeSonas
@@ -431,6 +433,32 @@ def test_a_record_that_comes_in_meanwhile_is_not_listed_twice(listing):
     assert len(set(shown)) == len(shown) and set(range(n)) <= set(shown)
 
 
+class Burst(list):
+    """Records to which ``size`` new ones come in at once, at the front, after the second read."""
+
+    def __getitem__(self, at):
+        page = list.__getitem__(self, at)
+        if isinstance(at, slice):
+            self.reads = getattr(self, "reads", 0) + 1
+            if self.reads == 2:
+                keys = [k for k in ("id", "Id", "_id", "ContactID", "productCode", "projectId") if k in self[-1]]
+                self[0:0] = [{**self[-1], **dict.fromkeys(keys, 9000 + i)} for i in range(len(self) // 4)]
+        return page
+
+
+@page_by_page
+def test_a_page_of_new_records_at_once_does_not_end_the_walk(listing):
+    n = 2400 if listing.case.api is deputy else 450
+    shown, err = listing.run(n, "--all", kind=Burst)
+    assert set(range(n)) <= set(shown) and len(set(shown)) == len(shown) and not err
+
+
+def test_all_wins_over_a_limit(listing):
+    n = 2 * listing.case.page + 10
+    shown, _err = listing.run(n, "--all", listing.case.flag, "3")
+    assert sorted(shown) == list(range(n))
+
+
 @page_by_page
 def test_a_server_that_gives_one_page_for_ever_does_not_hold_the_walk(listing):
     shown, _err = listing.run(1500, "--all", kind=Stuck)
@@ -465,7 +493,85 @@ def test_a_walk_ends_on_an_endpoint_that_ignores_the_offset():
     first_page = [{"id": i} for i in range(5)]
     fetch, asked = _counted(lambda _count, _offset: first_page)
     assert walk(fetch, 5) == first_page
-    assert asked == [(5, 0), (5, 5)]
+    assert asked == [(5, 0), (5, 5), (5, 0)]        # the page before, to see that it is the same
+
+
+def test_a_walk_ends_on_a_server_that_repeats_its_last_page():
+    from crude_common.paging import walk
+
+    rows = [{"id": i} for i in range(12)]
+    fetch, asked = _counted(lambda count, offset: rows[min(offset, 10):][:count])
+    assert walk(fetch, 5) == rows and len(asked) < 9
+
+
+def test_a_walk_goes_on_when_a_page_of_new_records_comes_in():
+    from crude_common.paging import walk
+
+    rows = [{"id": i} for i in range(12)]
+
+    def fetch(count, offset):
+        page = rows[offset:offset + count]
+        if offset == 0 and len(rows) == 12:
+            rows[0:0] = [{"id": 100 + i} for i in range(10)]
+        return page
+
+    assert {r["id"] for r in walk(fetch, 5)} >= set(range(12))
+
+
+def test_a_walk_goes_on_however_often_new_records_come_in(capsys):
+    from crude_common.paging import IDLE_PAGES, walk
+
+    rows, asked = [{"id": i} for i in range(5 * 3 * IDLE_PAGES)], []
+
+    def fetch(count, offset):
+        asked.append(offset)
+        assert len(asked) < 999, "the walk does not end"
+        if len(asked) % 3 == 0 and len(asked) < 6 * IDLE_PAGES:
+            rows[0:0] = [{"id": f"new {len(asked)} {i}"} for i in range(count)]
+        return rows[offset:offset + count]
+
+    assert set(range(5 * 3 * IDLE_PAGES)) <= {r["id"] for r in walk(fetch, 5)}
+    assert capsys.readouterr().err == ""
+
+
+def test_a_walk_of_named_pages_ends_on_a_server_that_repeats_its_last_page(capsys):
+    from crude_common.paging import each_page
+
+    asked = []
+
+    def fetch(mark):
+        asked.append(mark)
+        assert len(asked) < 9, "the walk does not end"
+        return [{"id": min(mark or 0, 2)}], (mark or 0) + 1
+
+    assert [r["id"] for r in each_page(fetch)] == [0, 1, 2]
+    assert capsys.readouterr().err == ""
+
+
+def test_a_walk_that_gets_nowhere_gives_up_and_says_so(capsys):
+    from crude_common.paging import IDLE_PAGES, each_page, walk
+
+    def named(mark):
+        asked.append(mark)
+        assert len(asked) < 99, "the walk does not end"
+        return [], len(asked)
+
+    asked = []
+    assert list(each_page(named)) == [] and len(asked) == IDLE_PAGES
+    assert f"Stopped after {IDLE_PAGES} pages with nothing new" in capsys.readouterr().err
+
+    # A server whose pages are never the same twice and never new.
+    fetch, asked = _counted(lambda count, _offset: [{"id": len(asked) % 3 + i} for i in range(count)],
+                            most=3 * IDLE_PAGES)
+    assert len(walk(fetch, 5)) == 7
+    assert "nothing new" in capsys.readouterr().err
+
+
+def test_a_record_that_changes_while_it_is_read_is_the_same_record():
+    from crude_common.paging import walk
+
+    pages = {0: [{"Id": 1, "n": 1}, {"Id": 2, "n": 1}], 2: [{"Id": 2, "n": 2}, {"Id": 3, "n": 2}]}
+    assert [r["Id"] for r in walk(lambda _c, o: pages.get(o, []), 2, id_key="Id")] == [1, 2, 3]
 
 
 def test_a_walk_takes_a_short_page_for_the_last_only_when_told_to():
@@ -529,6 +635,16 @@ def test_an_empty_page_is_not_the_last_where_another_is_named(monkeypatch, capsy
 
 
 # ---- what is asked of the server ------------------------------------------------
+
+
+@pytest.fixture
+def a_config(monkeypatch, tmp_path):
+    """A config for the commands that read a typed date in its timezone."""
+    path = tmp_path / "config" / "crude" / "config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text('timezone = "Australia/Brisbane"\n')
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("HOME", str(tmp_path))
 
 
 @pytest.fixture
@@ -621,13 +737,44 @@ def test_every_skal_club_is_listed(asked):
     assert len(shown) == 130
 
 
-@pytest.mark.parametrize("api, argv", [
-    (airwallex, "transaction list"), (xero, "contact list"), (xero, "project list"),
-    (wise, "transfer list"), (mautic, "form list"), (clover, "items list"), (deputy, "area list"),
-], ids=lambda v: getattr(v, "__name__", v))
-def test_all_wins_over_a_limit(asked, api, argv):
-    _log, shown = asked(api, f"{argv} --all --limit 5", [{"id": i, "Id": i} for i in range(130)])
-    assert len(shown) == 130
+@pytest.mark.parametrize("api, argv, sent", [
+    (atdw, "listing list --city Hobart", ['"Hobart"']),
+    (skal, "member list --city Hobart", ['"Hobart"']),
+    (rezdy, "customer list --search ann", ['"search": "ann"']),
+    (deputy, "roster list --area 3", ['"OperationalUnit"']),
+    (wise, "transfer list --status cancelled", ['"status": "cancelled"']),
+    (wise, "recipient list --currency AUD", ['"currency": "AUD"']),
+    (wise, "activity list --status COMPLETED", ['"status": "COMPLETED"']),
+    (facebook, "post list", ['"fields"']),
+    (mautic, "contact list --search a@b.c", ['"search": "a@b.c"', '"orderBy": "id"']),
+    (airwallex, "transaction list --currency AUD", ['"currency": "AUD"']),
+    (airwallex, "conversion list", ["x-api-version"]),
+    (airwallex, "balance history --currency AUD", ['"currency": "AUD"']),
+    (airwallex, "balance history --currency AUD --from 2026-05-01", ['"currency": "AUD"', '"from_post_at"']),
+    (clover, "items list --filter name=Coffee --expand categories",
+     ['["filter", "name=Coffee"]', '["expand", "categories"]']),
+    (xero, "contact list --where Name==1 --order Name", ['"where": "Name==1"', '"order": "Name"']),
+    (xero, "asset list --status DRAFT", ['"status": "DRAFT"']),
+    (business_profile, "review list -l accounts/1/locations/2", ['"orderBy"']),
+], ids=lambda v: getattr(v, "__name__", v) if not isinstance(v, list) else "")
+def test_filters_are_sent_with_every_page(asked, a_config, api, argv, sent):
+    rows = [{"id": i, "Id": i, "productCode": f"P{i}", "firstName": "Ann", "Date": "2026-05-01"}
+            for i in range(1200)]
+    log, _shown = asked(api, f"{argv} --all", rows)
+    assert len(log) > 2
+    for text in log:
+        assert all(part in text.replace('\\"', '"') for part in sent), text
+
+
+def test_a_journal_offset_is_where_the_journals_start(asked):
+    log, shown = asked(xero, "journal list --offset 50 --all", [{"id": i} for i in range(230)])
+    assert '"offset": 50' in log[0] and [r["id"] for r in shown] == list(range(50, 230))
+
+
+def test_contacts_under_a_cutoff_are_read_by_id(asked, monkeypatch):
+    monkeypatch.setenv("WORLD_AS_OF", "2026-06-01T00:00:00Z")
+    log, _shown = asked(mautic, "contact list", [{"id": i, "dateAdded": "2026-01-01 00:00:00"} for i in range(150)])
+    assert len(log) == 2 and all('"orderBy": "id"' in text for text in log)
 
 
 # ---- what the lists did apart from the common rules -----------------------------
@@ -652,12 +799,13 @@ def test_atdw_asks_for_a_limit_at_once_and_for_all_in_an_order_without_ties(monk
     monkeypatch.setattr(client.session, "request", request)
     app = wire(monkeypatch, cli, client)
     every = ("listing", "list", "--scope", "all")
-    assert len(_json(capsys, app, *every, "--limit", "120")) == 120
-    assert asked == [(120, "slug ASC")]
+    assert len(_json(capsys, app, *every)) == 20 and asked == [(20, "slug ASC")]
     asked.clear()
+    assert len(_json(capsys, app, *every, "--limit", "120")) == 120
+    assert asked == [(120, ["slug ASC", "id ASC"])]
     assert len(_json(capsys, app, *every, "--all")) == 150
-    assert {order for _limit, order in map(lambda a: (a[0], str(a[1])), asked)} == {
-        "['slug ASC', 'id ASC']"}
+    assert len(_json(capsys, app, *every, "--offset", "20")) == 20
+    assert {str(order) for _limit, order in asked} == {"['slug ASC', 'id ASC']"}
 
 
 def test_a_bounded_read_of_several_pages_gives_one_notice(monkeypatch, capsys):
@@ -690,7 +838,7 @@ def test_mautic_goes_by_its_own_total_and_not_by_a_short_page(monkeypatch, capsy
     ("payments list --filter createdTime>=100_days_ago", True),
     ("payments list --filter createdTime<=100_days_ago", True),
     ("payments list --filter createdTime>=1000 --filter createdTime<=2000", False),
-    ("items list --all", False), ("credits list", False),
+    ("resource list orders --all", True), ("items list --all", False), ("credits list", False),
 ])
 def test_clover_says_that_payments_may_go_back_further(monkeypatch, capsys, argv, noted):
     now = int(time.time() * 1000)
@@ -722,6 +870,84 @@ def test_wise_recipients_end_though_the_last_page_leads_back_to_the_first(monkey
 
     monkeypatch.setattr(sess.session, "request", request)
     assert len(list(sess.iter_recipients())) == 30
+
+
+@pytest.mark.parametrize("walk, sent, records, named", [
+    ("iter_activities", "nextCursor", "activities", "cursor"),
+    ("iter_recipients", "seekPosition", "content", "seekPositionForNext"),
+])
+def test_wise_lists_end_on_an_empty_page_that_names_another(monkeypatch, walk, sent, records, named):
+    from crude_wise.client import WiseSession
+
+    sess, asked = WiseSession("TOKEN", profile_id=11), []
+
+    def request(_method, _url, params=None, **_kw):
+        start = int(params.get(sent, 0))
+        asked.append(start)
+        assert len(asked) < 9, "the walk does not end"
+        return answer({records: [{"id": i} for i in range(12)][start:start + params["size"]],
+                       named: str(start + params["size"])})
+
+    monkeypatch.setattr(sess.session, "request", request)
+    assert len(list(getattr(sess, walk)())) == 12 and len(asked) == 2
+
+
+def test_clover_says_where_its_ceiling_cut_a_list(monkeypatch, capsys):
+    from crude_clover import client
+
+    monkeypatch.setattr(client, "OFFSET_CAP", 300)
+    app = clover(monkeypatch, [{"id": i} for i in range(350)])
+    app(["items", "list", "--all", "--json"], standalone_mode=False)
+    out, err = capsys.readouterr()
+    assert len(json.loads(out)) == 300 and "stopped at 300 rows" in err
+
+
+def _wise_statement(monkeypatch, rows):
+    from crude_wise import cli
+    from crude_wise.client import WiseSession
+
+    sess = WiseSession("TOKEN", profile_id=11)
+    monkeypatch.setattr(sess.session, "request", lambda _method, url, params=None, **_kw: answer(
+        {"transactions": rows} if "statement" in url
+        else [{"id": 1, "currency": "AUD", "type": "STANDARD"}]))
+    return wire(monkeypatch, cli, sess)
+
+
+def _mautic_submissions(monkeypatch, rows):
+    from crude_mautic import cli
+    from crude_mautic.client import MauticSession
+
+    sess = MauticSession("https://mautic.example.com", "user", "password")
+    monkeypatch.setattr(sess.session, "request", lambda _method, url, params=None, **_kw: answer(
+        {"form": {"id": 1}} if url.endswith("/forms/1") else {"total": len(rows), "submissions": rows}))
+    return wire(monkeypatch, cli, sess)
+
+
+def _xero_folders(monkeypatch, rows):
+    from crude_xero import cli
+    from crude_xero.client import XeroClient, XeroSession
+
+    sess = XeroSession("acct", "id", {"access_token": "T", "expires_at": time.time() + 9999},
+                       tenant_id="TENANT")
+    monkeypatch.setattr(sess.session, "request", lambda *_a, **_kw: answer(rows))
+    return wire(monkeypatch, cli, XeroClient(sess), maker="_client")
+
+
+@pytest.mark.parametrize("api, argv", [
+    (_wise_statement, "transaction list --currency AUD --from 2026-09-01"),
+    (_mautic_submissions, "form submissions 1"), (_xero_folders, "folder list"),
+], ids=("wise", "mautic", "xero"))
+def test_a_limit_means_the_same_on_a_list_that_comes_whole(monkeypatch, capsys, a_config, api, argv):
+    app = api(monkeypatch, [{"id": i, "date": "2026-10-01T00:00:00Z", "dateSubmitted": "2026-10-01"}
+                            for i in range(10)])
+    for limit, count in (("3", 3), ("0", 10), ("50", 10)):
+        assert len(_json(capsys, app, *argv.split(), "--limit", limit)) == count
+    try:
+        app([*argv.split(), "--limit", "-3"], standalone_mode=False)
+        said = capsys.readouterr().err
+    except typer.BadParameter as refusal:
+        said = str(refusal)
+    assert "takes a number of records" in said
 
 
 def test_xero_lists_every_file_of_an_object(monkeypatch, capsys):
@@ -769,7 +995,56 @@ def test_deputy_all_ends_when_the_server_ignores_start(monkeypatch, capsys):
         fetch(json["max"], json["start"])))
     monkeypatch.setattr("crude_deputy.cli._make_client", lambda _c: client)
     assert _json(capsys, app, "employee", "list", "--all") == first_page
-    assert len(asked) == 2
+    assert len(asked) == 3
+
+
+def _shuffling_deputy(monkeypatch, rows):
+    """Deputy over ``rows``, putting those that tie in an order in another one each time."""
+    from crude_deputy.client import DeputyClient
+
+    client, asked, chance = DeputyClient("TOKEN", "install", "au"), [], random.Random(5)
+
+    def request(_method, _url, json=None, **_kw):
+        asked.append(json.get("sort"))
+        got = chance.sample(rows, len(rows))
+        for field, direction in reversed(list((json.get("sort") or {}).items())):
+            got.sort(key=lambda r: r.get(field, 0), reverse=direction == "desc")
+        return answer(got[json["start"]:][:json["max"]])
+
+    monkeypatch.setattr(client.session, "request", request)
+    app = deputy(monkeypatch, [])
+    monkeypatch.setattr("crude_deputy.cli._make_client", lambda _c: client)
+    return app, asked
+
+
+@pytest.mark.parametrize("argv, first, count", [
+    ("roster list --all", 0, 1500), ("roster list --limit 1200", 0, 1200),
+    ("employee list --limit 1200", 0, 1200), ("resource query Roster --sort Date:asc --all", 0, 1500),
+    ("resource query Roster --sort Date:asc --max 700 --start 100", 100, 700),
+])
+def test_deputy_records_that_tie_are_not_lost_between_pages(monkeypatch, capsys, argv, first, count):
+    app, _asked = _shuffling_deputy(monkeypatch, [
+        {"Id": i, "Date": f"2026-05-{1 + i // 200:02d}"} for i in range(1500)])
+    assert [r["Id"] for r in _json(capsys, app, *argv.split())] == list(range(first, first + count))
+
+
+def test_deputy_puts_a_list_of_one_page_in_order_itself(monkeypatch, capsys):
+    app, asked = _shuffling_deputy(monkeypatch, [{"Id": i, "Date": "2026-05-01"} for i in range(1500)])
+    assert len(_json(capsys, app, "roster", "list")) == 100
+    assert len(_json(capsys, app, "roster", "list", "--limit", "500")) == 500
+    assert len(_json(capsys, app, "employee", "list")) == 50
+    assert asked == [{"Date": "asc"}, {"Date": "asc"}, None]
+
+
+def test_deputy_records_are_put_in_order_here_as_deputy_would(monkeypatch, capsys):
+    names = ["bob", None, "Ann", "cat", "ann"]
+    app, asked = _shuffling_deputy(monkeypatch, [{"Id": i, "Name": n} for i, n in enumerate(names)])
+    query = ("resource", "query", "Memo", "--all", "--sort")
+    assert [r["Id"] for r in _json(capsys, app, *query, "Name:asc")] == [1, 2, 4, 0, 3]
+    assert [r["Id"] for r in _json(capsys, app, *query, "Name:desc")] == [3, 0, 2, 4, 1]
+    asked.clear()
+    assert len(_json(capsys, app, *query, "Nmae:asc")) == 5
+    assert asked == [{"Id": "asc"}, {"Nmae": "asc"}]       # for Deputy to sort by, or to refuse
 
 
 def test_deputy_limit_reaches_past_deputys_page_of_500(monkeypatch, capsys):

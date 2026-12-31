@@ -6,7 +6,8 @@ read: an order that is paid takes a new ``modifiedTime``, and one that leaves a
 list between two of its pages moves the others up, so that one falls between
 them. Orders are therefore never read in pages. A window of time whose first
 page comes back full is read again as two halves, until each fits in one answer.
-The windows are disjoint, so no order comes twice.
+The windows are disjoint, so no order comes twice. The exception is more than a page
+of orders made in one ms and changed in one ms, which nothing tells apart.
 
 By its changelog of July 2023 Clover answers a request for orders with 90 days of
 them at most, so no window is wider than that.
@@ -25,9 +26,12 @@ from crude_clover.client import OFFSET_CAP, PAGE, CloverError
 # modifications; payments and refunds ride alongside for flatten's refund rows.
 EXPAND = "lineItems.modifications,payments,refunds"
 
-# The widest window that Clover answers whole, and the start of 2010, the year it was
-# founded: no order is older.
-SPAN_MS = 90 * 86_400_000
+# The widest span that Clover answers whole. A window with no end runs on until the
+# server reads the request, by the server's clock, so the windows here are a day less.
+NINETY_DAYS_MS = 90 * 86_400_000
+SPAN_MS = NINETY_DAYS_MS - 86_400_000
+
+# The start of 2010, the year Clover was founded: no order is older.
 CLOVER_FIRST_MS = 1_262_304_000_000
 
 
@@ -92,26 +96,32 @@ class OrdersAPI:
             yield from self._window(field, first, middle, within)
         elif field != "createdTime":
             # A bulk edit gives more than a page of orders one time of change. They
-            # were made at different times.
-            yield from self._between("createdTime", CLOVER_FIRST_MS, _now_ms(),
+            # were made at different times, the last of them maybe after now by the
+            # clock of this computer.
+            yield from self._between("createdTime", CLOVER_FIRST_MS, None,
                                      [*within, (field, first, last)])
         else:
             yield from self._one_instant([*within, (field, first, last)])
 
     def _one_instant(self, bounds):
-        """Yield the orders of one ms, which nothing tells apart, page by page."""
-        seen, offset = set(), 0
-        while offset < OFFSET_CAP:
-            page = self._page(bounds, offset)
-            for order in page:
-                if order.get("id") not in seen:
-                    seen.add(order.get("id"))
-                    yield order
-            if len(page) < PAGE:
-                return
-            offset += PAGE
-        raise CloverError(f"over {OFFSET_CAP} orders share {bounds[-1][0]} {bounds[-1][1]}, "
-                          "and Clover lists no more of them")
+        """Yield the orders of one ms, which nothing tells apart, page by page. One that is
+        paid meanwhile leaves and moves the others up, so they are read again until a
+        reading finds none that was missed."""
+        seen, missed = set(), True
+        while missed:
+            missed = False
+            for offset in range(0, OFFSET_CAP, PAGE):
+                page = self._page(bounds, offset)
+                for order in page:
+                    if order.get("id") not in seen:
+                        seen.add(order.get("id"))
+                        missed = True
+                        yield order
+                if len(page) < PAGE:
+                    break
+            else:
+                raise CloverError(f"over {OFFSET_CAP} orders share {bounds[-1][0]} "
+                                  f"{bounds[-1][1]}, and Clover lists no more of them")
 
     def get(self, order_id, *, expand=EXPAND):
         """One order by id, expanded."""

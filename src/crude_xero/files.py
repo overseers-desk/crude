@@ -114,8 +114,8 @@ class FilesAPI:
 
         Folders carry no audit stamps: served current-state under WORLD_AS_OF.
         """
-        folders = _items(self.session._get(BASE, "Folders"))
-        folders = folders[:limit] if limit is not None else folders
+        whole = every_record(all_pages, limit)
+        folders = _items(self.session._get(BASE, "Folders"))[:None if whole else limit]
         return asof.current_state(folders, "folders")
 
     def get_folder(self, folder_id):

@@ -132,7 +132,8 @@ def list_(
     from crude_atdw.client import BY_SLUG, BY_SLUG_AND_ID
 
     try:
-        order = BY_SLUG_AND_ID if every_record(fetch_all, limit) else BY_SLUG
+        one_page = not (every_record(fetch_all, limit) or limit or offset)
+        order = BY_SLUG if one_page else BY_SLUG_AND_ID
         if has_filter or scope == "all":
             where_clauses = []
             if listing_type is not None:

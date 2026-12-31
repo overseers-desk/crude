@@ -161,7 +161,7 @@ class _History:
     KNOWN = {"currency", "from_post_at", "to_post_at", "page", "page_num", "page_size"}
 
     def __init__(self, monkeypatch, hours):
-        self.now = datetime.now(timezone.utc)
+        self.now = datetime.now(timezone.utc).replace(microsecond=0)
         self.entries = [{"posted_at": (self.now - timedelta(hours=h)).isoformat(), "id": h}
                         for h in range(hours)]
         self.asked, session = [], _session()
@@ -200,7 +200,7 @@ def test_the_whole_balance_history_is_more_than_its_last_week(history):
 
 def test_a_range_of_the_balance_history_is_read_a_week_at_a_time(history):
     got = history.ids(from_=history.ago(days=30), to=history.ago(days=10), all_pages=True)
-    # The bounds are in whole seconds, so the entry of the later one lies a moment past it.
+    # The entry of the earlier bound is in, and that of the later one is not.
     assert got == list(range(10 * 24 + 1, 30 * 24 + 1))
     spans = [(p["from_post_at"], p["to_post_at"]) for p in history.asked if p["page"] == 0]
     assert len(spans) == 3 and all(a[0] == b[1] for a, b in zip(spans, spans[1:]))
@@ -224,8 +224,31 @@ def test_the_balance_history_stops_at_a_page_and_says_so(history, capsys):
 
 def test_the_balance_history_stops_at_the_cutoff(history, monkeypatch):
     monkeypatch.setenv("WORLD_AS_OF", history.ago(days=40))
+    # What was posted at the cutoff itself is still in.
+    assert history.ids(limit=5) == list(range(40 * 24, 40 * 24 + 5))
+    assert history.ids(from_=history.ago(days=41), all_pages=True) == list(range(40 * 24, 41 * 24 + 1))
+    assert history.ids(to=history.ago(days=59), all_pages=True) == list(range(59 * 24 + 1, 60 * 24))
+    with pytest.raises(typer.Exit):
+        history.ids(from_=history.ago(days=39))
+    # Half a second before an entry: it comes with the others and is not counted with them.
+    monkeypatch.setenv("WORLD_AS_OF", (history.now - timedelta(days=40, seconds=0.5)).isoformat())
     assert history.ids(limit=5) == list(range(40 * 24 + 1, 40 * 24 + 6))
-    assert history.ids(from_=history.ago(days=41), all_pages=True) == list(range(40 * 24 + 1, 41 * 24 + 1))
+
+
+@pytest.mark.parametrize("body", [
+    {"items": [], "has_more": True}, {"items": [], "page_after": "again"},
+])
+def test_an_empty_page_is_the_last(monkeypatch, body):
+    xs, asked = _session(), []
+
+    def fake(method, url, **kw):
+        asked.append(kw["params"])
+        assert len(asked) < 5, "the walk does not end"
+        return _FakeResp(body=body)
+
+    monkeypatch.setattr(xs.session, "request", fake)
+    assert xs.paginate("/x") == [] and list(xs.paginate_cursor("/x")) == []
+    assert len(asked) == 2
 
 
 def test_the_balance_history_refuses_what_is_not_a_date(history):

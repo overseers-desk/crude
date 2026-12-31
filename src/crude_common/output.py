@@ -71,6 +71,13 @@ def note_full_page(fetched: int, page: int, fetch_all: bool, limit, *,
         note_cut(fetched, flag=flag)
 
 
+def note_idle(pages: int) -> None:
+    """Say on stderr that a list was given up: its server names page after page, and none
+    of the last ``pages`` held a record that was not there before."""
+    typer.echo(f"Stopped after {pages} pages with nothing new in them; there may be more.",
+               err=True)
+
+
 def _emit_ldif(items: list, output_json: bool, sink) -> None:
     if output_json:
         raise typer.BadParameter("--json and LDIF output are mutually exclusive")

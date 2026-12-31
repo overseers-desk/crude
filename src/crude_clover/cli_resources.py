@@ -37,7 +37,7 @@ from crude_common.config import (
 )
 from crude_common.ldif import LdifSink
 from crude_clover.client import PAGE, CloverError
-from crude_clover.orders import SPAN_MS
+from crude_clover.orders import NINETY_DAYS_MS
 from crude_clover.resources import REGISTRY, ms_local
 
 console = Console()
@@ -60,7 +60,7 @@ _STAMPS = ("createdTime", "clientCreatedTime", "modifiedTime", "timestamp", "cus
 
 # The lists that by Clover's documentation go back 90 days at most, or cover the latest
 # 90 days of a longer span that was asked for. The answer does not show that it was cut.
-_NINETY_DAYS = ("payments", "refunds", "authorizations")
+_NINETY_DAYS = ("orders", "payments", "refunds", "authorizations")
 
 
 def _note_reach(segment: str, shown: int, filters, fetch_all: bool, limit) -> None:
@@ -71,7 +71,7 @@ def _note_reach(segment: str, shown: int, filters, fetch_all: bool, limit) -> No
     if kind not in _NINETY_DAYS or (not fetch_all and shown >= (limit or PAGE)):
         return
     bounds = dict(re.findall(r"^createdTime(>=|<=)(\d+)$", "\n".join(filters or ()), re.M))
-    if int(bounds.get("<=", time.time() * 1000)) - int(bounds.get(">=", 0)) > SPAN_MS:
+    if int(bounds.get("<=", time.time() * 1000)) - int(bounds.get(">=", 0)) > NINETY_DAYS_MS:
         typer.echo(f"Note: Clover's documentation says that it lists 90 days of {kind} at "
                    "most, so older ones may be missing here. `crude-clover orders list` reads "
                    "any range of dates, and each order carries its payments and refunds.",

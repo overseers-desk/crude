@@ -230,6 +230,8 @@ def transaction_list(
         raise typer.BadParameter("give --currency or --balance")
     if not from_:
         raise typer.BadParameter("--from is required (a statement always has a window)")
+    if every_record(False, limit):
+        limit = None
     start, end = _window(from_, to)
     sess = _session()
     try:
@@ -240,9 +242,7 @@ def transaction_list(
         _fail("statement", e)
     rows = stmt.get("transactions") or [] if isinstance(stmt, dict) else []
     rows = asof.bound_records(rows, "date", what="transaction")
-    if limit:
-        rows = rows[:limit]
-    emit_list(rows, _TXN_COLS, "transaction", output_json)
+    emit_list(rows[:limit], _TXN_COLS, "transaction", output_json)
 
 
 # --------------------------------------------------------------------------

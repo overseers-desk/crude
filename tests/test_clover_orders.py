@@ -21,9 +21,10 @@ NOW = 1_795_651_200_000      # 2026-11-26T00:00:00Z
 class Till:
     """Clover's orders endpoint, and the venue behind it."""
 
-    def __init__(self, orders, sort=("modifiedTime", True), busy=False):
+    def __init__(self, orders, sort=("modifiedTime", True), busy=False, behind=0):
         self.orders = {o["id"]: o for o in orders}
         self.now, self.sort, self.busy = NOW, sort, busy
+        self.behind = behind        # how far this computer's clock is behind Clover's, in ms
         self.requests, self.fail_at, self.random = 0, None, random.Random(7)
 
     def request(self, _method, url, params=None, **_kw):
@@ -75,7 +76,7 @@ def clover(monkeypatch, tmp_path):
         sess._merchant_id = "MERCHANT"
         monkeypatch.setattr(sess.session, "request", till.request)
         monkeypatch.setattr(cli, "_client", lambda: CloverClient(sess))
-        monkeypatch.setattr(orders, "_now_ms", lambda: till.now)
+        monkeypatch.setattr(orders, "_now_ms", lambda: till.now - till.behind)
         result = CliRunner().invoke(cli.app, ["orders", "list", *args, "-o", str(out)])
         written = [json.loads(line) for line in out.read_text().splitlines()]
         return result, written, int(mark.read_text()) if mark.exists() else None
@@ -108,11 +109,53 @@ def test_a_sync_covers_every_age_in_spans_clover_answers(clover):
     assert len(written) == 12 and mark == NOW
 
 
-def test_more_than_a_page_changed_in_one_instant(clover):
-    """A bulk edit: the orders differ in when they were made."""
-    till = Till([{**o, "modifiedTime": NOW - DAY} for o in _orders(650, days=200)])
+def test_neighbouring_spans_leave_nothing_out_and_give_nothing_twice(clover):
+    from crude_clover.orders import SPAN_MS
+
+    at = [NOW - spans * SPAN_MS + ms for spans in (1, 2, 3) for ms in (-1, 0, 1, 2)]
+    till = Till([{"id": f"O{t}", "createdTime": t, "modifiedTime": t} for t in at])
+    _, written, _ = clover(till, "--since", "0")
+    assert sorted(o["createdTime"] for o in written) == sorted(at)
+
+
+def test_a_clock_that_is_behind_keeps_to_the_90_days_that_clover_answers(clover):
+    """A window with no end runs on until Clover reads the request, by Clover's clock."""
+    at = [NOW - 90 * DAY + ms for ms in range(-300_000, 300_000, 5_000)]
+    till = Till([{"id": f"O{t}", "createdTime": t, "modifiedTime": t} for t in at], behind=300_000)
+    _, written, _ = clover(till, "--since", "0")
+    assert sorted(o["createdTime"] for o in written) == at
+
+
+@pytest.mark.parametrize("behind", [0, 300_000])
+def test_more_than_a_page_changed_in_one_instant(clover, behind):
+    """A bulk edit: the orders differ in when they were made, some of them a moment ago
+    and after now by a clock that is behind. Those that were not edited come once too."""
+    edited = NOW - 60_000
+    till = Till([{"id": f"E{i:03d}", "createdTime": edited - i * 20_000, "modifiedTime": edited}
+                 for i in range(650)] + _orders(80, days=1), behind=behind)
     _, written, mark = clover(till, "--since", str(NOW - 2 * DAY))
-    assert len({o["id"] for o in written}) == len(written) == 650 and mark == NOW - DAY
+    assert sorted(o["id"] for o in written) == sorted(till.orders)
+    assert mark == max(o["modifiedTime"] for o in till.orders.values())
+
+
+def test_orders_alike_in_both_times_are_read_again_when_one_of_them_leaves(clover):
+    till = Till([{"id": f"O{i:03d}", "createdTime": NOW - DAY, "modifiedTime": NOW - DAY}
+                 for i in range(250)])
+    answer, paid = till.request, []
+    instant = {("filter", f"createdTime>={NOW - DAY}"), ("filter", f"createdTime<={NOW - DAY}")}
+
+    def request(*args, params=None, **kw):
+        page = answer(*args, params=params, **kw)
+        if instant <= set(params) and len(paid) < 2:        # behind the first page of the instant
+            paid.append(page.json()["elements"][0]["id"])
+            till.orders[paid[-1]]["modifiedTime"] = NOW
+        return page
+
+    till.request = request
+    _, written, _ = clover(till, "--since", str(NOW - 2 * DAY))
+    ids = [o["id"] for o in written]
+    assert len(paid) == 2 and len(set(ids)) == len(ids)
+    assert set(till.orders) - set(ids) <= set(paid)         # which the next sync has, as paid
 
 
 def test_orders_past_the_ceiling_in_one_instant_stop_the_sync(clover, monkeypatch):
@@ -136,10 +179,10 @@ def test_a_sync_that_fails_leaves_the_mark(clover):
 
 
 def test_a_computer_whose_clock_is_behind_still_syncs(clover):
-    till = Till([{"id": f"O{i}", "createdTime": NOW + i, "modifiedTime": NOW + i}
-                 for i in range(1, 251)])
-    _, written, mark = clover(till, "--since", str(NOW + 1))
-    assert len(written) == 250 and mark == NOW + 250
+    till = Till([{"id": f"O{i}", "createdTime": NOW - i * 1000, "modifiedTime": NOW - i * 1000}
+                 for i in range(250)], behind=600_000)
+    _, written, mark = clover(till, "--since", str(NOW - 250_000))
+    assert len(written) == 250 and mark == NOW
 
 
 def test_a_day_that_is_not_over_gives_no_order_twice(clover):

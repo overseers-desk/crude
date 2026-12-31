@@ -56,7 +56,7 @@ _MARGIN_MOST = timedelta(hours=12)
 # /extra answers a search with at most this many extras and pages by nothing.
 EXTRA_CAP = 100
 # The search on /extra is a case-insensitive prefix match; these are the next
-# characters a capped prefix is split by.
+# characters a capped prefix is split by, with those that the names show.
 _PREFIX_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
 _PREFIX_DEPTH = 8
 
@@ -640,9 +640,10 @@ class RezdyClient:
         /extra takes only a search string, answers with at most 100 extras and has
         no paging: `limit` and `offset` are ignored. The search is a prefix match
         that ignores case, so a search that fills the 100 is split by the next
-        character (a to z, 0 to 9) until each part comes back short. An extra whose
-        name starts with anything else is reached only when it is among the first
-        100 of the whole list or is asked for by its name (`extras_named`).
+        character until each part comes back short: by a to z and 0 to 9, and by
+        whatever else comes next in a name among the 100, such as the space after a
+        first word that many share. An extra with something else there that is not
+        among the 100 is reached only when asked for by its name (`extras_named`).
 
         `capped` lists the prefixes still full at the depth limit.
         """
@@ -656,7 +657,9 @@ class RezdyClient:
                 if depth >= _PREFIX_DEPTH:
                     capped.append(prefix)
                     return
-                for ch in _PREFIX_CHARS:
+                names = [str(extra.get("name") or "").lower() for extra in got]
+                seen = {name[len(prefix):][:1] for name in names if name.startswith(prefix.lower())}
+                for ch in [*_PREFIX_CHARS, *sorted(seen - {"", *_PREFIX_CHARS})]:
                     sweep(prefix + ch, depth + 1)
 
         sweep(search or "", 0)

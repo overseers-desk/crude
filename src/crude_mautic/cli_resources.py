@@ -163,6 +163,7 @@ def form_submissions(
         0, "--limit", help="Maximum submissions to show; 0 (the default) shows all."),
     output_json: bool = _JSON,
 ):
+    whole = every_record(False, limit)
     sess = _session()
     try:
         form_rec = _resolve_form(sess, form_ref)
@@ -190,8 +191,7 @@ def form_submissions(
             typer.echo(f"{len(items)} submission(s) across them.")
         return
 
-    if limit:
-        items = items[:limit]
+    items = items[:None if whole else limit]
     # --json ignores the columns, so they are only built for the table.
     columns = []
     if not output_json:

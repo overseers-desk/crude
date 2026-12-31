@@ -32,6 +32,7 @@ from crude_common.config import (
 from crude_common.ldif import LdifSink, PersonMap
 from crude_common.output import emit_list, emit_record, note_full_page
 from crude_common.paging import every_record
+from crude_deputy.client import PAGE_MAX
 
 app = typer.Typer(
     help="crude-deputy — Deputy rostering, timesheets, leave, employees.",
@@ -297,19 +298,46 @@ def me(output_json: bool = typer.Option(False, "--json", help="Print raw JSON.")
 # ----------------------------------------------------------------------
 
 
-# The order that has no ties. Rosters of one day have none between them, and one could
-# fall between two pages.
+# The order that has no ties.
 BY_ID = {"Id": "asc"}
 
 
-def _fetch(client, obj, page, fetch_all, limit, flag="--limit", sort=None, **query) -> list:
-    """The records a list verb shows: ``page`` of them, --limit, or with --all every one,
-    which are read in the order of their ids unless the command names another."""
+def _fetch(client, obj, page, fetch_all, limit, flag="--limit", sort=None, start=0,
+           **query) -> list:
+    """The records a list verb shows: ``page`` of them, --limit, or with --all every one.
+
+    Rosters of one day have no order between them, nor the same one on every page, and one
+    could fall between two pages. So what takes more than a page is read by id, all of it
+    where another order says which come first, and put in that order here.
+    """
     whole = every_record(fetch_all, limit, flag)
-    wanted = page if limit is None else limit
-    items = client.paginate_query(
-        obj, limit=None if whole else wanted, sort=(sort or BY_ID) if whole else sort, **query)
+    wanted = None if whole else page if limit is None else limit
+    if wanted is not None and wanted <= PAGE_MAX:
+        items = client.paginate_query(obj, limit=wanted, sort=sort, start=start, **query)
+    elif not sort:
+        items = client.paginate_query(obj, limit=wanted, sort=BY_ID, start=start, **query)
+    else:
+        items = client.paginate_query(obj, sort=BY_ID, **query)
+        if not items or all(any(field in record for record in items) for field in sort):
+            items = _in_order(items, sort)[start:None if whole else start + wanted]
+        else:
+            # Not a field that the records carry: for Deputy to sort by, or to refuse.
+            items = client.paginate_query(obj, limit=wanted, sort=sort, start=start, **query)
     note_full_page(len(items), page, fetch_all, limit, flag=flag)
+    return items
+
+
+def _in_order(items: list, sort: dict) -> list:
+    """The records in the order of a Deputy sort block, as its database would put them: an
+    empty field before any other, and text whatever its case."""
+    def rank(value):
+        if value is None:
+            return (0, 0)
+        return (1, value) if isinstance(value, (int, float)) else (2, str(value).casefold())
+
+    for field, direction in reversed(list(sort.items())):
+        items = sorted(items, key=lambda record: rank(record.get(field)),
+                       reverse=str(direction).lower() == "desc")
     return items
 
 
@@ -318,11 +346,7 @@ def _curated_list(obj, search, sort, fetch_all, limit, columns, output_json, wha
     config = read_config(find_config())
     client = _make_client(config)
     try:
-        whole = every_record(fetch_all, limit)
-        items = _fetch(client, obj, page, fetch_all, limit, search=search,
-                       sort=None if whole else sort)
-        for field in sort if whole and sort else ():
-            items.sort(key=lambda record: str(record.get(field) or ""))
+        items = _fetch(client, obj, page, fetch_all, limit, search=search, sort=sort)
     except Exception as e:
         typer.echo(f"Error fetching {what}: {e}", err=True)
         raise typer.Exit(1)

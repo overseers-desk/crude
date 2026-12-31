@@ -106,10 +106,10 @@ done
   its count is not read as a total, and --all reaches the end, but for what a
   service itself does not serve. The command names that: Clover's rows past
   the first 10000 and its payments of more than 90 days ago, the entries of a
-  Sonas activity log past the newest 1000, and Rezdy's extras whose names
-  begin with neither a letter nor a digit. --all is new on the ATDW, Skål,
-  Wise, Facebook and Mautic lists, on Sonas's catalogs and activity log, and
-  on Xero's assets, projects, tasks, time entries, project users, feed
+  Sonas activity log past the newest 1000, and what a search for Rezdy's
+  extras, letter by letter, may miss. --all is new on the ATDW, Skål, Wise,
+  Facebook and Mautic lists, on Sonas's catalogs and activity log, and on
+  Xero's assets, projects, tasks, time entries, project users, feed
   connections and statements.
 - --limit asks for more than the server answers at once by going on to the
   next page. So does crude-deputy's resource query --max, which was the size
@@ -124,12 +124,12 @@ done
 - crude-clover: orders list --since no longer loses orders. It read them in
   pages, and one could fall between two when another was paid meanwhile; past
   10000 it stopped. The mark it saved for the next sync lay beyond the orders
-  it had not written. It now reads by time and never in pages. --from/--to
-  over a day that is not over no longer gives an order twice.
-- crude-rezdy: --limit counts the bookings inside the window of booking list
-  --updated-to and booking cancellations --to. It counted all that were read,
-  so the list came out short or empty. resource sessions keeps to its --limit,
-  which Rezdy ignores.
+  it had not written. It now reads by time, not in pages. --from/--to over a
+  day that is not over no longer gives an order twice.
+- crude-rezdy: --limit and --offset count the bookings inside the window of
+  booking list --updated-to and booking cancellations --to. They counted all
+  that were read, so the list came out short or empty. resource sessions keeps
+  to its --limit, which Rezdy ignores.
 - crude-skal: club list shows every club. It stopped at 50.
 - crude-sonas: event leads counts every lead of a source. It counted only
   those booked or cancelled, which leaves out every open enquiry. With --list
@@ -138,26 +138,26 @@ done
   does. Those tried since July 2026 (categories, packages, services, drinks
   packages) had come back empty. A list carries the fields of the web app's
   own, in its order, and supplier list leaves deleted suppliers out as it
-  does; --search looks in those fields. get reads what the page of one
-  record does. If a record does not arrive, the command says what the server
-  did. Not tried with a login yet.
+  does; --search looks in those fields. get reads what the page of one record
+  does. If a record does not arrive, the command says what the server did. Not
+  tried with a login yet.
 - crude-sonas: each connection declares the version of Sonas's web app that
-  Sonas is serving, as the web app does. Sonas had come to refuse every
-  write without it (<method>.outdatedClient). Sonas takes the declaration;
-  no write has been tried with it yet.
+  Sonas is serving, as the web app does. Sonas had come to refuse every write
+  without it (<method>.outdatedClient). Sonas takes the declaration; no write
+  has been tried with it yet.
 - crude-sonas: new verb event set-source <eventId> --source <name|id>, the
-  lead source event leads counts by. activity list --json says
-  verified true or false on each entry, and --all is new there: the newest
-  1000, as many as Sonas's web app lists. A call refused for coming too fast
-  is sent again after the wait Sonas names.
+  lead source event leads counts by. activity list --json says verified true
+  or false on each entry, and --all is new there: the newest 1000, as many as
+  Sonas's web app lists. A call refused for coming too fast is sent again
+  after the wait Sonas names.
 - crude-xero: a token refresh is sent only once its result can be saved, so a
   full disk or a read-only state directory no longer costs the refresh token
   and a new consent. If the disk fills while Xero answers, the command says
-  how long the token stored before still works. A 401 refreshes the login
-  even when the stored token looks good by this computer's clock. auth
-  says that it cannot save a login before it opens the browser, and a
-  refresh in another command no longer overwrites it. project-user list
-  uses the path Xero documents, ProjectsUsers.
+  how long the token stored before still works. A 401 refreshes the login even
+  when the stored token looks good by this computer's clock. auth says that it
+  cannot save a login before it opens the browser, and a refresh in another
+  command no longer overwrites it. project-user list uses the path Xero
+  documents, ProjectsUsers.
 - crude-mautic: a form is found by its alias however many forms there are.
 - The packages ask for python3-rich, which every site program needs. On a
   system without it, such as a fresh Ubuntu 24.04, none of them started.

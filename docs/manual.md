@@ -180,7 +180,7 @@ body is best-effort current state, disclosed as such. The per-backend boundary
 
 | Backend | Server-side bound | Post-filter | Current-state-flagged | Refused under bound |
 |---|---|---|---|---|
-| Airwallex | all lists (`to_created_at`) | `get` by `created_at` | `account get`; `updated_at`>bound | `balance current`, `fx-rate current` |
+| Airwallex | all lists (`to_created_at`; `balance history` by `to_post_at`, or here by `posted_at` without a `--from`) | `get` by `created_at` | `account get`; `updated_at`>bound | `balance current`, `fx-rate current` |
 | Clover | orders `createdTime<=` | payments/refunds/credits | catalog, registry | `--since` mode; `scopes --probe-writes` |
 | Rezdy | bookings `maxDateCreated` | vouchers, cancellations | products/extras/rates etc.; `dateUpdated`>bound | availability at/after cutoff |
 | Deputy | QUERY `Created le` | `get` | `Modified`>bound | — |

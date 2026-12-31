@@ -210,14 +210,15 @@ def _read(fetch, page: int, fetch_all: bool, limit: Optional[int], offset: int =
     """read_list over Rezdy, which fills a page of 100 whenever it has the records.
 
     ``keep`` is a condition that Rezdy cannot be given. It is applied as the records
-    come, so that ``page`` and ``limit`` count the ones that meet it.
+    come, so that ``page``, ``limit`` and ``offset`` count the ones that meet it.
     """
     if keep is None:
         return read_list(fetch, page, fetch_all=fetch_all, limit=limit, offset=offset,
                          short_page_ends=True)
     wanted = None if every_record(fetch_all, limit) else page if limit is None else limit
-    records = each(fetch, offset=0 if fetch_all else offset, short_page_ends=True)
-    items = list(islice(filter(keep, records), wanted))
+    first = 0 if fetch_all else offset
+    items = list(islice(filter(keep, each(fetch, short_page_ends=True)),
+                        first, None if wanted is None else first + wanted))
     note_full_page(len(items), page, fetch_all, limit)
     return items
 
@@ -546,7 +547,7 @@ def list_bookings(
     created_from: Optional[str] = typer.Option(None, "--created-from", help="Created on or after this day or time (account-local unless it carries an offset)."),
     created_to: Optional[str] = typer.Option(None, "--created-to", help="Created on or before this day or time (a bare date covers the whole day)."),
     updated_from: Optional[str] = typer.Option(None, "--updated-from", help="Last updated on or after this day or time; never-updated bookings are left out."),
-    updated_to: Optional[str] = typer.Option(None, "--updated-to", help="Last updated on or before this day or time (filtered client-side: add --all to search every page)."),
+    updated_to: Optional[str] = typer.Option(None, "--updated-to", help="Last updated on or before this day or time. Rezdy takes no such bound, so bookings are read until enough lie inside it."),
     source_channel: Optional[str] = typer.Option(None, "--source-channel", help="Bookings made by this agent, by the agent code on Rezdy's agents screen."),
     reseller_reference: Optional[str] = typer.Option(None, "--reseller-reference", help="Bookings carrying this reseller reference (the agent's own booking number)."),
     role: Optional[str] = typer.Option(None, "--role", help="Bookings where this account is RESELLER, SUPPLIER, or ALL (default: the role of the account's plan)."),

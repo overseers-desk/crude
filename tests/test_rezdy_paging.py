@@ -61,7 +61,7 @@ def test_a_walk_ends_on_an_endpoint_that_ignores_offset():
         return first_page   # the same 100 however far on one asks
 
     assert client.walk(fetch) == first_page
-    assert asked == [0, 100]   # the second, all-repeat page ended it
+    assert asked == [0, 100, 0]   # the first page again, to see that it has not moved
 
 
 def test_a_walk_keeps_a_record_seen_on_two_pages_once():
@@ -319,6 +319,16 @@ def test_extra_list_all_with_a_search_walks_inside_it(api):
     assert len(got) == 23
 
 
+@pytest.mark.parametrize("names", [
+    [f"Kayak {i}" for i in range(120)] + [f"Lunch {i}" for i in range(30)],
+    [f"Kit – {i}" for i in range(130)], [f"Ünit {i}" for i in range(130)],
+], ids=["a first word in common", "a sign", "an accent"])
+def test_extra_list_all_goes_on_after_what_the_names_have_in_common(api, names):
+    api.extras = [{"id": i, "name": name, "price": 1} for i, name in enumerate(names)]
+    got = run("extra", "list", "--all", "--json")
+    assert sorted(e["name"] for e in got) == sorted(names)
+
+
 def test_extras_named_finds_one_the_prefix_walk_cannot(api):
     api.extras = extras(230) + [{"id": 1, "name": "(odd) Extra", "price": 1}]
     walked, _capped = api.client.all_extras()
@@ -356,6 +366,17 @@ def test_a_limit_counts_the_bookings_inside_the_window(api, command):
     assert "Rezdy takes no upper bound on updates" in result.output
 
 
+def test_an_offset_counts_the_bookings_inside_the_window(api):
+    api.bookings = [b for pair in zip(updated(150, of=150), updated(0, of=150)) for b in pair]
+    for i, booking in enumerate(api.bookings):
+        booking.update(id=i, orderNumber=f"R{i:03d}")
+    window = ["booking", "list", "--updated-to", "2026-01-31", "--json"]
+    pages = [run(*window, "--limit", "20", "--offset", str(at)) for at in range(0, 160, 20)]
+    shown = [b["orderNumber"] for page in pages for b in page]
+    assert shown == [f"R{i:03d}" for i in range(1, 300, 2)]
+    assert len(run(*window, "--all", "--offset", "20")) == 150
+
+
 def test_a_window_with_a_lower_bound_needs_no_warning(api):
     api.bookings = updated(0, of=5)
     result = runner.invoke(cli.app, ["booking", "list", "--updated-from", "2026-01-01",
@@ -378,6 +399,14 @@ def test_resource_sessions_keep_to_the_limit(api):
     window = ["resource", "sessions", "7", "--from", "2026-05-01", "--to", "2026-05-02"]
     assert len(run(*window, "--limit", "5", "--json")) == 5
     assert len(run(*window, "--json")) == 80
+
+
+def test_a_product_with_a_hundred_pickups_may_have_more(api):
+    for n, noted in ((99, False), (100, True)):
+        api.products = [{"productCode": "PA", "name": "A", "pickups": [
+            {"locationName": str(i)} for i in range(n)]}]
+        result = runner.invoke(cli.app, ["product", "pickups", "PA"])
+        assert result.exit_code == 0 and ("there may be more" in result.output) is noted
 
 
 @pytest.mark.parametrize("command, held", [

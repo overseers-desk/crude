@@ -249,7 +249,8 @@ class WiseSession(HttpSession):
                 **(params or {}), "profileId": self.profile_id, "size": RECIPIENT_PAGE,
                 **({} if seek is None else {"seekPosition": seek})})
             payload = payload if isinstance(payload, dict) else {}
-            return payload.get("content") or [], payload.get("seekPositionForNext")
+            page = payload.get("content") or []
+            return page, payload.get("seekPositionForNext") if page else None
 
         yield from each_page(fetch, limit=max_items or None)
 
@@ -259,7 +260,8 @@ class WiseSession(HttpSession):
                 **(params or {}), "size": ACTIVITY_PAGE,
                 **({} if cursor is None else {"nextCursor": cursor})})
             payload = payload if isinstance(payload, dict) else {}
-            return payload.get("activities") or [], payload.get("cursor") or None
+            page = payload.get("activities") or []
+            return page, (payload.get("cursor") or None) if page else None
 
         yield from each_page(fetch, limit=max_items or None)
 

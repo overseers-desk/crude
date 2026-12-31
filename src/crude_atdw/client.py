@@ -13,9 +13,9 @@ from crude_common.statestore import atomic_write, state_path
 API_BASE = "https://atlas.atdw-online.com.au/api"
 ORG_ID = "656826d85c376a10511493fd"
 
-# The order of a list: by slug, as the site's own pages ask for it. To read every
-# listing, in pages, it takes the id as well: listings with one slug, or with none,
-# have no order between them, and one could fall between two pages.
+# The order of a list: by slug, as the site's own pages ask for it. Where more than its
+# first page is read it takes the id as well: listings with one slug, or with none, have
+# no order between them, and one could fall between two pages.
 BY_SLUG = "slug ASC"
 BY_SLUG_AND_ID = ["slug ASC", "id ASC"]
 
