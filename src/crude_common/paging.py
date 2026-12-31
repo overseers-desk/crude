@@ -54,14 +54,17 @@ def walk(fetch, page: int = WALK_PAGE, *, offset: int = 0, limit: int | None = N
 
 
 def read_list(fetch, page: int, *, fetch_all: bool, limit: int | None,
-              offset: int = 0) -> list:
+              offset: int = 0, short_page_ends: bool = False) -> list:
     """The records a list verb shows, from its --all, --limit and --offset.
 
-    ``fetch`` is as for ``walk``. A plain call reads one page and says on stderr
-    when it came back full; --limit reads that many; --all walks to the end.
+    ``fetch`` and ``short_page_ends`` are as for ``walk``. A plain call reads one
+    page and says on stderr when it came back full. --all walks to the end, and
+    --limit to that many, which may be more than the server answers at once.
     """
     if fetch_all:
-        return walk(fetch)
-    items = fetch(page if limit is None else limit, offset)
+        return walk(fetch, short_page_ends=short_page_ends)
+    if limit is not None:
+        return walk(fetch, offset=offset, limit=limit, short_page_ends=short_page_ends)
+    items = fetch(page, offset)
     note_full_page(len(items), page, fetch_all, limit)
     return items

@@ -34,7 +34,7 @@ How each list answers is not the same, and a list that does not page cuts off si
 | `extra list` | **none.** Rezdy answers a search with at most 100 extras and ignores `limit` and `offset`. The search string is a prefix match that ignores case; an empty one returns 100, the newest first. |
 | `rate list`, `pickup-list list`, `product pickups` | take search terms only, as documented; no sign of a cap (an account with fewer than 100 cannot show one) |
 
-`--all` on a list verb walks it to the end: `product`, `customer`, `voucher`, `category`, `category products`, `resource` and `availability` list walk the pages (`--limit` and `--offset` are ignored), stopping on a short page or on a full page with nothing new in it, which is what an endpoint that ignores `offset` would answer; `resource sessions --all` and `extra list --all` use the means below. A plain call that comes back with a full page says on stderr that there may be more.
+`--all` on a list verb walks it to the end: `product`, `customer`, `voucher`, `category`, `category products`, `resource` and `availability` list walk the pages (`--limit` and `--offset` are ignored), stopping on a short page or on a full page with nothing new in it, which is what an endpoint that ignores `offset` would answer; `resource sessions --all` and `extra list --all` use the means below. A plain call that comes back with a full page says on stderr that there may be more, and a `--limit` above what Rezdy answers at once is walked in pages too.
 
 ## 3. Command surface
 

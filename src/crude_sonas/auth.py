@@ -10,7 +10,7 @@ See ``docs/sonas.md`` §3 for what was observed and the one-time setup.
 
 from __future__ import annotations
 
-from crude_sonas.client import ddp_call
+from crude_sonas.client import ddp_call, error_code
 
 
 def sonas_login(conn, user: str, digest: str, fingerprint: str) -> dict:
@@ -47,10 +47,17 @@ def sonas_login(conn, user: str, digest: str, fingerprint: str) -> dict:
 
 
 def sonas_resume(conn, token: str):
-    """Resume a session from a cached Meteor token; None if the token is stale."""
+    """Resume a session from a cached Meteor token; None if Sonas refuses the token.
+
+    The caller answers None with a password login, which can cost a verification
+    email, so nothing else may look like a stale token: a rate limit that did not
+    lift and a lost connection are raised.
+    """
     if not token:
         return None
     try:
         return ddp_call(conn, "login", [{"resume": token}])
-    except Exception:
+    except RuntimeError as e:
+        if error_code(e) == "too-many-requests":
+            raise
         return None

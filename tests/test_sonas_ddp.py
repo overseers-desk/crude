@@ -76,18 +76,52 @@ def test_an_index_page_without_a_version_is_named_as_the_reason(sonas, monkeypat
 
 
 def test_a_rate_limited_write_waits_as_long_as_sonas_asks(sonas):
-    sonas.limited_until = 7.0
+    sonas.rate = (3, 7.0)      # used up by connecting
     run("activity", "verify", "A1")
     assert sonas.called == [("eventVerifyActivity", [{"activityId": "A1"}])]
-    assert sonas.methods().count("eventVerifyActivity") == 2
+    assert sonas.now > 7.0
     assert {"msg": "pong", "id": "HEARTBEAT"} in sonas.sent
 
 
 def test_a_write_stays_refused_when_the_rate_limit_does_not_lift(sonas):
-    sonas.limited_until = float("1e9")
+    sonas.rate = (3, 1e9)
     assert "too-many-requests" in refused("activity", "verify", "A1")
     assert sonas.called == []
     assert sonas.methods().count("eventVerifyActivity") == 6
+
+
+def _cache_a_session():
+    from crude_sonas.client import token_path
+
+    token_path().parent.mkdir(parents=True, exist_ok=True)
+    token_path().write_text("CACHED-TOKEN")
+
+
+def _logins(sonas):
+    return [m["params"][0] for m in sonas.sent if m.get("method") == "login"]
+
+
+def test_a_rate_limit_while_connecting_does_not_cost_the_cached_session(sonas):
+    # A password login in its place could cost a verification email (docs/sonas.md §3).
+    _cache_a_session()
+    sonas.rate = (1, 5.0)
+    run("activity", "verify", "A1")
+    assert len(sonas.called) == 1
+    assert _logins(sonas) and all("resume" in login for login in _logins(sonas))
+
+
+def test_a_rate_limit_that_does_not_lift_is_not_taken_for_a_stale_token(sonas):
+    _cache_a_session()
+    sonas.rate = (1, 1e9)
+    assert "too-many-requests" in refused("activity", "verify", "A1")
+    assert all("resume" in login for login in _logins(sonas))
+
+
+def test_a_refused_token_is_answered_with_a_password_login(sonas):
+    _cache_a_session()
+    sonas.token_ended = True
+    run("activity", "verify", "A1")
+    assert ["resume" in login for login in _logins(sonas)] == [True, False]
 
 
 def test_set_source_takes_the_source_by_name(sonas):
@@ -183,7 +217,7 @@ def suppliers(sonas):
 def test_an_empty_publication_is_told_from_a_refused_one(suppliers):
     suppliers.pub_tabular_genericPub = lambda *_params: []
     out = run("supplier", "list").output
-    assert "SuppliersList counts 2 record(s) and delivered none" in out
+    assert "SuppliersList listed 2 record(s) and delivered 0" in out
     assert "tabular_genericPub accepted the request and published nothing" in out
 
 
@@ -192,6 +226,15 @@ def test_a_refused_publication_gives_the_servers_reason(suppliers):
     out = run("supplier", "list").output
     assert "tabular_genericPub refused every form of the request" in out
     assert "Subscription 'tabular_genericPub' not found" in out
+
+
+def test_a_record_held_back_is_counted_and_the_rest_are_shown(suppliers):
+    whole = suppliers.pub_tabular_genericPub
+    suppliers.pub_tabular_genericPub = lambda table, ids, *rest: whole(table, ids[:-1], *rest)
+    out = run("supplier", "list").output
+    assert "SuppliersList listed 2 record(s) and delivered 1" in out
+    assert "tabular_genericPub published 1 of the 2 asked for" in out
+    assert "florist" in out and "Stopped at" not in out
 
 
 def test_get_does_not_call_an_undelivered_record_missing(suppliers):

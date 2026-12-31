@@ -5,8 +5,10 @@ way docs/sonas.md records the live server answering, where that matters to the
 client:
 
 - a method of the app is refused with ``<method>.outdatedClient`` until the
-  connection has declared the version the index page names (§2), and with
-  ``too-many-requests`` while the rate limit holds, before it has run;
+  connection has declared the version the index page names (§2);
+- with ``rate`` set to (calls, seconds), a method over that many in the time is
+  refused with ``too-many-requests`` before it has run, those that connect
+  included, until more than the time has passed;
 - ``tabular_getInfo`` publishes the ids and counts of a page, at most 100 ids
   however many are asked for (§6.1), and ``EventList`` keeps to upcoming events
   unless the selector names a ``status`` (§5).
@@ -62,7 +64,9 @@ class FakeSonas:
 
     def __init__(self):
         self.now = 0.0
-        self.limited_until = 0.0   # the rate limit refuses app methods before this time
+        self.rate = None         # (calls, seconds) the rate limiter allows, or no limit
+        self.window = [0.0, 0]   # when its current window began, and the calls in it
+        self.token_ended = False   # a login that resumes the cached token is refused
         self.declared = None     # the version the connection has declared
         self.called = []         # (method, params) of every app method that ran
         self.inbox = deque()     # messages the client has yet to read
@@ -126,17 +130,20 @@ class FakeSonas:
 
     def on_method(self, m):
         name, params = m["method"], m["params"]
-        handler = getattr(self, f"method_{name}", None)
-        if handler is not None:
-            self.say(msg="result", id=m["id"], result=handler(*params))
-            return
-        if self.now < self.limited_until:
-            wait = self.limited_until - self.now
+        wait = self.over_the_rate()
+        if wait is not None:
             self.say(msg="ping", id="HEARTBEAT")
             self.refuse(m, "too-many-requests",
                         "Error, too many requests. Please slow down. You must wait "
                         f"{wait:.0f} seconds before trying again.",
                         details={"timeToReset": wait * 1000})
+            return
+        if name == "login" and self.token_ended and "resume" in params[0]:
+            self.refuse(m, 403, "You've been logged out by the server. Please log in again.")
+            return
+        handler = getattr(self, f"method_{name}", None)
+        if handler is not None:
+            self.say(msg="result", id=m["id"], result=handler(*params))
             return
         if self.declared != self.VERSION:
             self.refuse(m, f"{name}.outdatedClient",
@@ -145,6 +152,16 @@ class FakeSonas:
             return
         self.called.append((name, params))
         self.say(msg="result", id=m["id"])
+
+    def over_the_rate(self):
+        """Seconds until the limiter's window ends when this call is over it, else None."""
+        if self.rate is None:
+            return None
+        calls, seconds = self.rate
+        if self.now - self.window[0] > seconds:
+            self.window = [self.now, 0]
+        self.window[1] += 1
+        return self.window[0] + seconds - self.now if self.window[1] > calls else None
 
     def refuse(self, m, error, reason, **more):
         self.say(msg="result", id=m["id"], error={

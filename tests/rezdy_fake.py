@@ -1,8 +1,8 @@
 """An in-memory stand-in for the Rezdy Supplier API, for the rezdy tests.
 
 It sits behind ``client.session.request`` and answers like the live API does where
-that matters to a walk: the lists that page honour ``limit`` and ``offset``, the
-availability search goes to 1000 a page, ``/extra`` answers a case-insensitive
+that matters to a walk: the lists that page honour ``offset`` and ``limit`` up to
+100, the availability search goes to 1000 a page, ``/extra`` answers a case-insensitive
 prefix search with at most 100 extras and no paging, and
 ``/resources/{id}/sessions`` answers at most 100 sessions that start and end
 inside a window and ignores ``offset``. Every record is made up.
@@ -74,7 +74,7 @@ class FakeRezdy:
         if head == "availability":
             rows = [s for s in self.availability.get(p["productCode"], [])
                     if p["startTimeLocal"] <= s["startTimeLocal"] and s["endTimeLocal"] <= p["endTimeLocal"]]
-            return ok("sessions", self.page(rows, p))
+            return ok("sessions", self.page(rows, p, most=1000))
         if head == "bookings":
             return ok("bookings", self.page(self.bookings, p))
         if head == "extra":
@@ -96,8 +96,8 @@ class FakeRezdy:
     # -- how each kind of list answers ----------------------------------
 
     @staticmethod
-    def page(rows, p):
-        limit = int(p.get("limit", 20))
+    def page(rows, p, most=100):
+        limit = min(int(p.get("limit", 20)), most)
         offset = int(p.get("offset", 0))
         return rows[offset:offset + limit]
 

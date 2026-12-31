@@ -24,6 +24,7 @@ from crude_common.config import (
 from crude_common.ldif import LdifSink, PersonMap
 from crude_common.localtime import format_local, localize, parse_iso_utc
 from crude_common.output import emit_list, emit_record, note_full_page
+from crude_common.paging import read_list, walk
 from crude_common.writeio import do_write, merge_update, read_data
 
 app = typer.Typer(
@@ -203,9 +204,10 @@ def _first_item(booking: dict) -> dict:
     return items[0] if items else {}
 
 
-def _wanted(limit: Optional[int], page: int) -> int:
-    """How many records a list asks Rezdy for: --limit, or the page a plain call shows."""
-    return page if limit is None else limit
+def _read(fetch, page: int, fetch_all: bool, limit: Optional[int], offset: int = 0) -> list:
+    """read_list over Rezdy, which fills a page of 100 whenever it has the records."""
+    return read_list(fetch, page, fetch_all=fetch_all, limit=limit, offset=offset,
+                     short_page_ends=True)
 
 
 # ----------------------------------------------------------------------
@@ -224,12 +226,12 @@ def list_products(
     """List products."""
     client = _client()
     try:
-        items = (client.all_products(search=search) if fetch_all
-                 else client.list_products(search=search, limit=_wanted(limit, 20), offset=offset))
+        items = _read(
+            lambda count, start: client.list_products(search=search, limit=count, offset=start),
+            20, fetch_all, limit, offset)
     except Exception as e:
         typer.echo(f"Error fetching products: {e}", err=True)
         raise typer.Exit(1)
-    note_full_page(len(items), 20, fetch_all, limit)
     items = asof.current_state(items, "products")
     emit_list(items, [
         ("Code", "productCode"),
@@ -395,6 +397,8 @@ def list_availability(
         if end_local is None or end_local.astimezone(_utc.utc) > bound:
             asof.refuse("availability is a live seat count; a window at or past "
                         "the cutoff has no as-of answer")
+    from crude_rezdy.client import AVAILABILITY_PAGE
+
     client = _client()
     try:
         codes = list(client.product_names()) if all_products else list(dict.fromkeys(product))
@@ -404,9 +408,12 @@ def list_availability(
                 sessions = client.all_availability(
                     code, from_, to, min_availability=min_availability)
             else:
-                sessions = client.list_availability(
-                    code, from_, to, min_availability=min_availability,
-                    limit=_wanted(limit, 100), offset=offset)
+                sessions = walk(
+                    lambda count, start: client.list_availability(
+                        code, from_, to, min_availability=min_availability,
+                        limit=count, offset=start),
+                    AVAILABILITY_PAGE, offset=offset, limit=100 if limit is None else limit,
+                    short_page_ends=True)
             items.extend(sessions)
             longest = max(longest, len(sessions))
     except Exception as e:
@@ -558,14 +565,12 @@ def list_bookings(
     )
 
     try:
-        if fetch_all:
-            items = client.paginate(limit=100, **kwargs)
-        else:
-            items = client.list_bookings(limit=_wanted(limit, 20), offset=offset, **kwargs)
+        items = _read(
+            lambda count, start: client.list_bookings(limit=count, offset=start, **kwargs),
+            20, fetch_all, limit, offset)
     except Exception as e:
         typer.echo(f"Error fetching bookings: {e}", err=True)
         raise typer.Exit(1)
-    note_full_page(len(items), 20, fetch_all, limit)
 
     # Rezdy has no upper update bound, so this one is checked here. A booking
     # never updated carries no dateUpdated and is outside any update window.
@@ -629,17 +634,14 @@ def list_cancellations(
         asof.check_window_start(lo, "--from")
 
     try:
-        if fetch_all:
-            items = client.paginate(limit=100, order_status="CANCELLED",
-                                    updated_since=_second_before(lo))
-        else:
-            items = client.list_bookings(order_status="CANCELLED",
-                                         updated_since=_second_before(lo),
-                                         limit=_wanted(limit, 100))
+        items = _read(
+            lambda count, start: client.list_bookings(
+                order_status="CANCELLED", updated_since=_second_before(lo),
+                limit=count, offset=start),
+            100, fetch_all, limit)
     except Exception as e:
         typer.echo(f"Error fetching cancellations: {e}", err=True)
         raise typer.Exit(1)
-    note_full_page(len(items), 100, fetch_all, limit)
 
     # A cancellation is dated by when it occurred (dateUpdated); one that
     # occurred after the cutoff had not happened in the bounded world, so the
@@ -808,13 +810,12 @@ def list_customers(
     config = read_config(find_config())
     client = _make_client(config)
     try:
-        items = (client.all_customers(search=search) if fetch_all
-                 else client.list_customers(search=search,
-                                            limit=_wanted(limit, 20), offset=offset))
+        items = _read(
+            lambda count, start: client.list_customers(search=search, limit=count, offset=start),
+            20, fetch_all, limit, offset)
     except Exception as e:
         typer.echo(f"Error fetching customers: {e}", err=True)
         raise typer.Exit(1)
-    note_full_page(len(items), 20, fetch_all, limit)
     items = asof.current_state(items, "customers")
     emit_list(items, [
         ("ID", "id"),
@@ -1073,13 +1074,13 @@ def list_categories(
     """List categories."""
     client = _client()
     try:
-        items = (client.all_categories(search=search, visible=visible) if fetch_all
-                 else client.list_categories(search=search, visible=visible,
-                                             limit=_wanted(limit, 100), offset=offset))
+        items = _read(
+            lambda count, start: client.list_categories(
+                search=search, visible=visible, limit=count, offset=start),
+            100, fetch_all, limit, offset)
     except Exception as e:
         typer.echo(f"Error fetching categories: {e}", err=True)
         raise typer.Exit(1)
-    note_full_page(len(items), 100, fetch_all, limit)
     items = asof.current_state(items, "categories")
     emit_list(items, [
         ("ID", "id"),
@@ -1115,13 +1116,13 @@ def category_products(
     """List the products in a category."""
     client = _client()
     try:
-        items = (client.all_category_products(category_id) if fetch_all
-                 else client.list_category_products(category_id,
-                                                    limit=_wanted(limit, 100), offset=offset))
+        items = _read(
+            lambda count, start: client.list_category_products(
+                category_id, limit=count, offset=start),
+            100, fetch_all, limit, offset)
     except Exception as e:
         typer.echo(f"Error fetching category products: {e}", err=True)
         raise typer.Exit(1)
-    note_full_page(len(items), 100, fetch_all, limit)
     items = asof.current_state(items, "category products")
     emit_list(items, [
         ("Code", "productCode"),
@@ -1243,12 +1244,12 @@ def list_resources(
     """List resources."""
     client = _client()
     try:
-        items = (client.all_resources() if fetch_all
-                 else client.list_resources(limit=_wanted(limit, 100), offset=offset))
+        items = _read(
+            lambda count, start: client.list_resources(limit=count, offset=start),
+            100, fetch_all, limit, offset)
     except Exception as e:
         typer.echo(f"Error fetching resources: {e}", err=True)
         raise typer.Exit(1)
-    note_full_page(len(items), 100, fetch_all, limit)
     items = asof.current_state(items, "resources")
     emit_list(items, [
         ("ID", "id"),
@@ -1497,13 +1498,13 @@ def list_vouchers(
     """List vouchers. (Creating vouchers is not in the public API; see docs/rezdy.md.)"""
     client = _client()
     try:
-        items = (client.all_vouchers(search=search or "") if fetch_all
-                 else client.list_vouchers(search=search or "",
-                                           limit=_wanted(limit, 100), offset=offset))
+        items = _read(
+            lambda count, start: client.list_vouchers(
+                search=search or "", limit=count, offset=start),
+            100, fetch_all, limit, offset)
     except Exception as e:
         typer.echo(f"Error fetching vouchers: {e}", err=True)
         raise typer.Exit(1)
-    note_full_page(len(items), 100, fetch_all, limit)
     items = asof.bound_records(items, "issueDate", what="voucher")
     # --json ignores the columns, so the account's zone is read for the table alone.
     columns = []

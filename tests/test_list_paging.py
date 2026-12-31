@@ -328,6 +328,13 @@ def test_a_named_limit_is_what_was_asked_for(listing):
     assert "Stopped" not in err
 
 
+def test_a_named_limit_may_be_more_than_the_server_answers_at_once(listing):
+    n = 2 * listing.case.page + 1100     # past every API's page here
+    shown, err = listing.run(n, listing.case.flag, str(n - 5))
+    assert len(set(shown)) == len(shown) == n - 5
+    assert "Stopped" not in err
+
+
 def test_a_list_shorter_than_a_page_is_whole(listing):
     n = listing.case.page - 1
     shown, err = listing.run(n)

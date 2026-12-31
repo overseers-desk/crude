@@ -16,6 +16,7 @@ password+fingerprint login.
 from __future__ import annotations
 
 import base64
+import math
 import os
 import re
 import secrets
@@ -229,6 +230,31 @@ def _pump(conn, done, timeout):
 
 
 def ddp_call(conn, method, params, timeout=30):
+    """Call a method and return its result, or raise RuntimeError with the
+    server's error object.
+
+    A call refused for coming too fast has not run (docs/sonas.md §2), so it is
+    sent again once the wait Sonas names is over. The wait is spent reading the
+    socket, which keeps the server's heartbeat answered.
+    """
+    for retries_left in range(RATE_LIMIT_RETRIES, -1, -1):
+        value, error = _call_once(conn, method, params, timeout)
+        if not error:
+            return value
+        refused = RuntimeError(error)
+        if error_code(refused) != "too-many-requests" or not retries_left:
+            raise refused
+        _drain(conn, _rate_limit_wait(error))
+
+
+def error_code(e: RuntimeError):
+    """The code of the server error a ``ddp_call`` raised, e.g. ``verification-error``."""
+    error = e.args[0] if e.args else None
+    return error.get("error") if isinstance(error, dict) else None
+
+
+def _call_once(conn, method, params, timeout) -> tuple:
+    """One call: (its result, the server's error object or None)."""
     cid = _next_id(conn)
     out = {}
     ws_send(conn["sock"], {"msg": "method", "method": method, "params": params, "id": cid})
@@ -240,9 +266,7 @@ def ddp_call(conn, method, params, timeout=30):
             return True
         return False
     _pump(conn, got, timeout)
-    if out.get("error"):
-        raise RuntimeError(out["error"])
-    return out.get("value")
+    return out.get("value"), out.get("error")
 
 
 def ddp_sub(conn, name, params, timeout=30):
@@ -284,12 +308,13 @@ def _drain(conn, secs):
 def _rate_limit_wait(error: dict) -> float:
     """Seconds to hold off after a ``too-many-requests`` refusal.
 
-    Meteor's rate limiter names the wait in ``details.timeToReset``, in ms.
+    Meteor's rate limiter names the wait in ``details.timeToReset``, in ms, and
+    lifts once more than that has passed; its sentence rounds up to the second.
     """
     details = error.get("details")
     ms = details.get("timeToReset") if isinstance(details, dict) else None
-    wait = ms / 1000 if isinstance(ms, (int, float)) else RATE_LIMIT_WAIT_UNNAMED
-    return min(wait, RATE_LIMIT_WAIT_CAP)
+    wait = math.ceil(ms / 1000) if isinstance(ms, (int, float)) else RATE_LIMIT_WAIT_UNNAMED
+    return min(max(wait, 1), RATE_LIMIT_WAIT_CAP)
 
 
 # ----------------------------------------------------------------------
@@ -459,61 +484,70 @@ class SonasClient:
     def read_tabular(self, table: str, *, data_pub: str, selector: dict = None,
                      sort: list = None, skip: int = 0, limit: int = 50,
                      search: str = "", proj: dict = None, collection: str = None):
-        """The rows of an aldeed:tabular table (docs/sonas.md §5), the first
-        ``limit`` of them or, with None, every one. Returns ``(rows, info)`` with
-        ``info = {recordsTotal, recordsFiltered, undelivered}``; ``undelivered``
-        says what the data pub did when it was asked for rows and sent none.
+        """The rows of an aldeed:tabular table, the first ``limit`` of them or, with
+        None, every one, in the two steps of docs/sonas.md §5: the ids, then the
+        documents from the table's data pub.
+
+        Returns ``(rows, info)`` with ``info = {recordsTotal, recordsFiltered,
+        missing, why_missing}``: how many of the ids came with no document, and
+        what the data pub did instead of sending one.
         """
-        info = {"recordsTotal": None, "recordsFiltered": None}
+        ids, info = self._tabular_ids(table, selector or {}, sort=sort, skip=skip,
+                                      limit=limit, search=search)
+        rows, why = [], None
+        for n in range(0, len(ids), TABULAR_PAGE):
+            docs, short = self._tabular_docs(table, data_pub, ids[n:n + TABULAR_PAGE],
+                                             proj or {}, collection)
+            rows.extend(docs)
+            why = why or short
+        return rows, {**info, "missing": len(ids) - len(rows), "why_missing": why}
 
-        def fetch(count, offset):
-            found = info["recordsFiltered"]
-            if found is not None and offset >= found:
-                return []
-            page, counts = self._tabular_page(
-                table, data_pub, selector or {}, sort or [], offset, count, search,
-                proj or {}, collection)
-            info.update(counts)
-            return page
+    def _tabular_ids(self, table, selector, *, sort=None, skip=0, limit=None,
+                     search="") -> tuple:
+        """The ids of the rows ``selector`` matches, every one or ``limit`` of them,
+        and the server's counts ``{recordsTotal, recordsFiltered}``.
 
-        return walk(fetch, TABULAR_PAGE, offset=skip, limit=limit, id_key="_id"), info
-
-    def _tabular_page(self, table, data_pub, selector, sort, skip, limit, search,
-                      proj, collection):
-        """One page of the two-step: ``tabular_getInfo`` publishes ids and counts
-        into ``tabular_records``, and the table's data pub delivers the documents.
-        Data-pub signatures vary per table, so the known arg orders are tried
-        until documents arrive.
+        ``tabular_getInfo`` publishes both into ``tabular_records``, a page of ids at
+        a time. The walk ends at ``recordsFiltered``, or on a page with no new id:
+        past the end, or from a server that ignored ``skip``.
         """
         self._ensure()
         store = self.conn["store"]
-        store.pop("tabular_records", None)
-        sid = ddp_sub(self.conn, "tabular_getInfo",
-                      [table, selector, sort, skip, limit, search])
-        _drain(self.conn, 1)
-        rec = next(iter(store.get("tabular_records", {}).values()), {})
-        ids = rec.get("ids") or []
-        info = {"recordsTotal": rec.get("recordsTotal"),
-                "recordsFiltered": rec.get("recordsFiltered"),
-                "undelivered": None}
-        rows = []
-        if ids:
-            refusal, accepted = None, False
-            for params in ([table, ids, proj], [ids, proj], [table, ids], [ids]):
-                try:
-                    rows = self.read_pub(data_pub, params, collection=collection)
-                except RuntimeError as e:
-                    refusal = refusal or e
-                    continue
-                accepted = True
-                if rows:
-                    break
-            if not rows:
-                info["undelivered"] = (
-                    f"{data_pub} accepted the request and published nothing" if accepted
-                    else f"{data_pub} refused every form of the request: {refusal}")
-        ddp_unsub(self.conn, sid)
-        return rows, info
+        counts = {"recordsTotal": None, "recordsFiltered": None}
+
+        def fetch(count, offset):
+            if counts["recordsFiltered"] is not None and offset >= counts["recordsFiltered"]:
+                return []
+            store.pop("tabular_records", None)
+            sid = ddp_sub(self.conn, "tabular_getInfo",
+                          [table, selector, sort or [], offset, count, search])
+            _drain(self.conn, 1)
+            rec = next(iter(store.get("tabular_records", {}).values()), {})
+            ddp_unsub(self.conn, sid)
+            counts.update({k: rec[k] for k in counts if rec.get(k) is not None})
+            return rec.get("ids") or []
+
+        return walk(fetch, TABULAR_PAGE, offset=skip, limit=limit), counts
+
+    def _tabular_docs(self, table, data_pub, ids, proj, collection) -> tuple:
+        """The documents of ``ids`` from a table's data pub, and None or, when some
+        did not come, what the pub did. Data-pub signatures vary per table, so the
+        known arg orders are tried until documents arrive.
+        """
+        refusal, accepted = None, False
+        for params in ([table, ids, proj], [ids, proj], [table, ids], [ids]):
+            try:
+                docs = self.read_pub(data_pub, params, collection=collection)
+            except RuntimeError as e:
+                refusal = refusal or e
+                continue
+            accepted = True
+            if docs:
+                return docs, (None if len(docs) >= len(ids) else
+                              f"{data_pub} published {len(docs)} of the {len(ids)} asked for")
+        if accepted:
+            return [], f"{data_pub} accepted the request and published nothing"
+        return [], f"{data_pub} refused every form of the request: {refusal}"
 
     def list_events(self, from_: str = None, to: str = None, tz=None) -> list:
         """Events whose date falls in [from, to] (default all time), the days read
@@ -549,46 +583,16 @@ class SonasClient:
         ``tabular_getInfo``, so the published ``tabular_records`` doc carries the
         ids of every matching event and the filtered count. The table keeps to
         upcoming events unless the selector names a ``status`` (docs/sonas.md
-        §6.1), so a selector that names none is sent with all of them. Pages by
-        that count until all ids are collected. Read-only: a subscription, never
-        a method call.
+        §6.1), so a selector that names none is sent with all of them. Read-only: a
+        subscription, never a method call.
 
         Returns ``(ids, records_filtered)``; ``records_filtered`` is the server's
         count for ``selector`` (``len(ids)`` when the server sends none).
         """
-        self._ensure()
-        store = self.conn["store"]
-        selector = {"status": {"$in": list(EVENT_STATUS)}, **selector}
-        ids: list = []
-        seen: set = set()
-        records_filtered = None
-        # The server caps a page at TABULAR_PAGE ids regardless of the requested
-        # size, so advance ``skip`` by the batch actually returned and stop only
-        # when ``recordsFiltered`` is reached or a batch brings no new id: past the
-        # end, or from a server that ignored ``skip`` and would repeat itself for
-        # ever. Breaking on "batch smaller than requested" would stop one page
-        # early whenever the true total exceeds the server cap.
-        skip = 0
-        while True:
-            store.pop("tabular_records", None)
-            sid = ddp_sub(self.conn, "tabular_getInfo",
-                          ["EventList", selector, [], skip, 200, ""])
-            _drain(self.conn, 1)
-            rec = next(iter(store.get("tabular_records", {}).values()), {})
-            ddp_unsub(self.conn, sid)
-            batch = rec.get("ids") or []
-            total = rec.get("recordsFiltered")
-            if total is not None:
-                records_filtered = total
-            fresh = [i for i in batch if i not in seen]
-            if not fresh:
-                break
-            seen.update(fresh)
-            ids.extend(fresh)
-            skip += len(batch)
-            if total is not None and len(ids) >= total:
-                break
-        return ids, records_filtered if records_filtered is not None else len(ids)
+        ids, counts = self._tabular_ids(
+            "EventList", {"status": {"$in": list(EVENT_STATUS)}, **selector})
+        found = counts["recordsFiltered"]
+        return ids, len(ids) if found is None else found
 
     def iter_all_event_ids(self, statuses=range(8)) -> list:
         """Every event id whose status is in ``statuses`` (the export path's
@@ -603,10 +607,6 @@ class SonasClient:
         """Invoke a DDP method; ``args`` are the DDP params array (typically one
         object argument).
 
-        A call refused for coming too fast has not run, so it is sent again once
-        the wait is over; the wait is spent reading the socket, which keeps the
-        server's heartbeat answered.
-
         Refuses while WORLD_AS_OF is set: every Sonas DDP method here is a write
         path (reads are subscriptions), and a bounded run must not mutate the
         live store. The refusal sits before ``_ensure`` so no session is even
@@ -614,20 +614,14 @@ class SonasClient:
         """
         asof.guard_write(f"call Sonas method {method}")
         self._ensure()
-        for retries_left in range(RATE_LIMIT_RETRIES, -1, -1):
-            try:
-                return ddp_call(self.conn, method, list(args))
-            except RuntimeError as e:
-                error = e.args[0] if e.args and isinstance(e.args[0], dict) else {}
-                code = str(error.get("error"))
-                if code == "too-many-requests" and retries_left:
-                    _drain(self.conn, _rate_limit_wait(error))
-                    continue
-                if code.endswith(".outdatedClient"):
-                    why = self.conn.get("undeclared")
-                    raise RuntimeError(
-                        f"Sonas refused {method} as coming from an outdated client"
-                        + (f"; crude could not declare a version: {why}" if why
-                           else ", though crude declared the version Sonas serves")
-                        + ". See docs/sonas.md §2.") from None
+        try:
+            return ddp_call(self.conn, method, list(args))
+        except RuntimeError as e:
+            if not str(error_code(e)).endswith(".outdatedClient"):
                 raise
+            why = self.conn.get("undeclared")
+            raise RuntimeError(
+                f"Sonas refused {method} as coming from an outdated client"
+                + (f"; crude could not declare a version: {why}" if why
+                   else ", though crude declared the version Sonas serves")
+                + ". See docs/sonas.md §2.") from None

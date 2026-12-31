@@ -71,7 +71,8 @@ Out of scope (§8): reviews, platform-contracts, workflows, forms, `document add
   `too-many-requests` ("You must wait N seconds") **[reported from a bulk run in the
   web app, 2026-11]**. Meteor's limiter refuses a call before it runs and gives the wait
   in the error's `details.timeToReset`, in ms **[read from Meteor 2.16's source]**, so
-  `SonasClient.call` waits it out and sends the call again, five times at most.
+  `ddp_call` waits it out and sends the call again, five times at most. That holds for
+  the calls that connect too: whether the limiter counts them is not known.
 - **Version coupling**: Meteor autoupdate (`meteor_autoupdate_clientVersions`) hot-pushes
   a matched client to browsers and force-reloads stale ones; the outdated-client refusal
   above is a separate check on the version a client declares. A standalone DDP client
@@ -141,7 +142,9 @@ whose address changes should expect the email again until that is known.
 
 `sonas_login` raises on `verification-error` with Sonas's own sentence in the
 message. A `too-many-requests` rate limiter also exists, which the cached resume
-token avoids.
+token avoids. `sonas_resume` takes only a refusal of the token for a stale one, not
+the limiter's nor a lost connection, since what follows a stale token is a password
+login and what may follow that is the email.
 
 ---
 

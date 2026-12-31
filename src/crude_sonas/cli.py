@@ -426,16 +426,17 @@ def _tabular_list(table: str, data_pub: str, columns: Optional[List[Tuple[str, s
         raise typer.Exit(1)
     finally:
         client.close()
-    if info.get("undelivered"):
-        typer.echo(f"Warning: {table} counts {info['recordsFiltered']} record(s) and delivered "
-                   f"none: {info['undelivered']} (docs/sonas.md §6.4).", err=True)
+    listed = len(rows) + info["missing"]
+    if info["missing"]:
+        typer.echo(f"Warning: {table} listed {listed} record(s) and delivered {len(rows)}: "
+                   f"{info['why_missing']} (docs/sonas.md §6.4).", err=True)
     if search:
         rows = [r for r in rows if _matches(r, search)]
         matched = len(rows)
         if limit is not None and not fetch_all:
             rows = rows[:limit]
-    elif rows and not fetch_all and limit is None and (info.get("recordsFiltered") or 0) > len(rows):
-        note_cut(len(rows), certain=True)
+    elif not fetch_all and limit is None and (info["recordsFiltered"] or 0) > listed:
+        note_cut(listed, certain=True)
     rows = asof.current_state(rows, f"{what}s (mutable catalog)")
     _emit(rows, output_json, columns=columns, what=what)
     if output_json:
@@ -2422,9 +2423,9 @@ def _make_catalog_app(label: str, help_text: str, table: str, data_pub: str,
             raise typer.Exit(1)
         finally:
             client.close()
-        if info.get("undelivered"):
+        if info["missing"]:
             typer.echo(f"Error: {table} has {label} {record_id} and did not deliver it: "
-                       f"{info['undelivered']} (docs/sonas.md §6.4).", err=True)
+                       f"{info['why_missing']} (docs/sonas.md §6.4).", err=True)
             raise typer.Exit(1)
         if not rows:
             typer.echo(f"Error: {label} {record_id} not found in {table}.", err=True)
