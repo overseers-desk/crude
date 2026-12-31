@@ -63,12 +63,16 @@ def _register_feed_connection(app: typer.Typer) -> None:
 
     @feed.command("list", help="List feed connections.")
     def _list(
-        page: Optional[int] = typer.Option(None, "--page", help="Page number (1-based)."),
+        fetch_all: bool = typer.Option(False, "--all", help="Fetch every page (default: the first page only)."),
+        limit: Optional[int] = typer.Option(None, "--limit", help="Fetch up to N records across pages (--all wins)."),
+        page: Optional[int] = typer.Option(None, "--page", help="Fetch this one page (1-based)."),
         page_size: Optional[int] = typer.Option(None, "--page-size", help="Records per page."),
         output_json: bool = typer.Option(False, "--json", help="Print raw JSON instead of a table."),
     ):
         try:
-            items = _bankfeeds().list_feed_connections(page=page, page_size=page_size)
+            items = _bankfeeds().list_feed_connections(
+                page=page, page_size=page_size,
+                all_pages=fetch_all, limit=None if fetch_all else limit)
         except typer.Exit:
             raise
         except Exception as e:
@@ -130,12 +134,16 @@ def _register_statement(app: typer.Typer) -> None:
 
     @statement.command("list", help="List statements.")
     def _list(
-        page: Optional[int] = typer.Option(None, "--page", help="Page number (1-based)."),
+        fetch_all: bool = typer.Option(False, "--all", help="Fetch every page (default: the first page only)."),
+        limit: Optional[int] = typer.Option(None, "--limit", help="Fetch up to N records across pages (--all wins)."),
+        page: Optional[int] = typer.Option(None, "--page", help="Fetch this one page (1-based)."),
         page_size: Optional[int] = typer.Option(None, "--page-size", help="Records per page."),
         output_json: bool = typer.Option(False, "--json", help="Print raw JSON instead of a table."),
     ):
         try:
-            items = _bankfeeds().list_statements(page=page, page_size=page_size)
+            items = _bankfeeds().list_statements(
+                page=page, page_size=page_size,
+                all_pages=fetch_all, limit=None if fetch_all else limit)
         except typer.Exit:
             raise
         except Exception as e:

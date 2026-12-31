@@ -26,11 +26,15 @@ import typer
 from crude_common import asof
 from crude_common.config import site_timezone
 from crude_common.localtime import format_local, localize, to_utc_iso
-from crude_common.output import emit_list, emit_record
+from crude_common.output import emit_list, emit_record, note_full_page
 from crude_wise.client import WiseError
 
+# Records a plain list fetches.
+LIST_LIMIT = 25
+
 _JSON = typer.Option(False, "--json", help="Print the raw JSON of the result.")
-_LIMIT = typer.Option(25, "--limit", help="Maximum records to fetch.")
+_LIMIT = typer.Option(None, "--limit", help=f"Maximum records to fetch (default {LIST_LIMIT}).")
+_ALL = typer.Option(False, "--all", help="Fetch every record (ignores --limit).")
 _FROM = typer.Option(None, "--from", help="From date YYYY-MM-DD (local).")
 _TO = typer.Option(None, "--to", help="To date YYYY-MM-DD (local, inclusive).")
 
@@ -123,6 +127,11 @@ def _session():
 def _fail(what: str, e: Exception):
     typer.echo(f"Error fetching {what}: {e}", err=True)
     raise typer.Exit(1)
+
+
+def _wanted(fetch_all: bool, limit: Optional[int]) -> Optional[int]:
+    """How many records a list verb fetches; None for every one."""
+    return None if fetch_all else LIST_LIMIT if limit is None else limit
 
 
 profile = typer.Typer(help="The token's Wise profiles (business and personal).")
@@ -244,7 +253,8 @@ def transfer_list(
     status: Optional[str] = typer.Option(None, "--status", help="Comma-separated Wise statuses, e.g. outgoing_payment_sent."),
     from_: Optional[str] = _FROM,
     to: Optional[str] = _TO,
-    limit: int = _LIMIT,
+    limit: Optional[int] = _LIMIT,
+    fetch_all: bool = _ALL,
     output_json: bool = _JSON,
 ):
     sess = _session()
@@ -254,10 +264,11 @@ def transfer_list(
     params = {"status": status, "createdDateStart": start, "createdDateEnd": end}
     params = {k: v for k, v in params.items() if v is not None}
     try:
-        items = sess.collect(sess.iter_transfers, params=params, limit=limit,
-                             created="created", what="transfer")
+        items = sess.collect(sess.iter_transfers, params=params,
+                             limit=_wanted(fetch_all, limit), created="created", what="transfer")
     except WiseError as e:
         _fail("transfers", e)
+    note_full_page(len(items), LIST_LIMIT, fetch_all, limit)
     emit_list(items, _TRANSFER_COLS, "transfer", output_json)
 
 
@@ -282,15 +293,17 @@ def transfer_get(transfer_id: int = typer.Argument(..., help="Transfer id."),
 @recipient.command("list", help="List the profile's recipients (payee accounts).")
 def recipient_list(
     currency: Optional[str] = typer.Option(None, "--currency", help="Filter by target currency; comma-separated for several."),
-    limit: int = _LIMIT,
+    limit: Optional[int] = _LIMIT,
+    fetch_all: bool = _ALL,
     output_json: bool = _JSON,
 ):
     sess = _session()
     params = {"currency": currency} if currency else None
     try:
-        items = list(sess.iter_recipients(params=params, max_items=limit))
+        items = list(sess.iter_recipients(params=params, max_items=_wanted(fetch_all, limit)))
     except WiseError as e:
         _fail("recipients", e)
+    note_full_page(len(items), LIST_LIMIT, fetch_all, limit)
     # A recipient record carries no creation or edit stamp, so under a bound it
     # is served as current state, disclosed.
     items = asof.current_state(items, "recipients")
@@ -318,7 +331,8 @@ def activity_list(
     status: Optional[str] = typer.Option(None, "--status", help="REQUIRES_ATTENTION, IN_PROGRESS, UPCOMING, COMPLETED or CANCELLED."),
     from_: Optional[str] = _FROM,
     to: Optional[str] = _TO,
-    limit: int = _LIMIT,
+    limit: Optional[int] = _LIMIT,
+    fetch_all: bool = _ALL,
     output_json: bool = _JSON,
 ):
     sess = _session()
@@ -328,8 +342,10 @@ def activity_list(
     params = {"status": status, "since": start, "until": end}
     params = {k: v for k, v in params.items() if v is not None}
     try:
-        items = sess.collect(sess.iter_activities, params=params, limit=limit,
+        items = sess.collect(sess.iter_activities, params=params,
+                             limit=_wanted(fetch_all, limit),
                              created="createdOn", modified="updatedOn", what="activity")
     except WiseError as e:
         _fail("activities", e)
+    note_full_page(len(items), LIST_LIMIT, fetch_all, limit)
     emit_list(items, _ACTIVITY_COLS, "activity", output_json)

@@ -6,9 +6,8 @@ departs from Accounting in three ways the rest of the file leans on: a collectio
 comes back as ``{"pagination": {...}, "items": [...]}`` (unwrap the ``items`` key,
 not Accounting's single-list-key heuristic); a single GET returns the bare object
 rather than a one-element list; and the verbs are conventional — POST creates,
-task/time updates are PUT, and a project's status change is a PATCH. Paging is the
-API's own ``page``/``pageSize`` query params, surfaced on the list methods rather
-than auto-walked.
+task/time updates are PUT, and a project's status change is a PATCH. The lists page
+through ``XeroSession.list_items``.
 """
 
 from __future__ import annotations
@@ -41,16 +40,11 @@ class ProjectsAPI:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _list(self, path, *, page=None, page_size=None, **params):
-        """GET a Projects collection (one page) and return its ``items``.
-
-        Projects pages via its own ``page``/``pageSize`` query params; pass them
-        through with any filters, dropping the unset ones.
-        """
-        query = {"page": page, "pageSize": page_size}
-        query.update(params)
-        query = {k: v for k, v in query.items() if v is not None}
-        items = _items(self.session._get(BASE, path, params=query or None))
+    def _list(self, path, *, page=None, page_size=None, all_pages=False, limit=None,
+              **params):
+        """The ``items`` of a Projects collection, with any filters passed through."""
+        items = self.session.list_items(BASE, path, _items, params=params, page=page,
+                                        page_size=page_size, limit=limit, all_pages=all_pages)
         # Projects records expose no audit stamps: current-state under the bound.
         return asof.current_state(items, path)
 
@@ -58,9 +52,10 @@ class ProjectsAPI:
     # Projects
     # ------------------------------------------------------------------
 
-    def list_projects(self, page=None, page_size=None, states=None, contact_id=None):
-        return self._list("Projects", page=page, page_size=page_size,
-                          states=states, contactID=contact_id)
+    def list_projects(self, page=None, page_size=None, states=None, contact_id=None,
+                      all_pages=False, limit=None):
+        return self._list("Projects", page=page, page_size=page_size, all_pages=all_pages,
+                          limit=limit, states=states, contactID=contact_id)
 
     def get_project(self, project_id):
         return self.session._get(BASE, f"Projects/{project_id}")
@@ -79,8 +74,9 @@ class ProjectsAPI:
     # Tasks (nested under a project)
     # ------------------------------------------------------------------
 
-    def list_tasks(self, project_id, page=None, page_size=None):
-        return self._list(f"Projects/{project_id}/Tasks", page=page, page_size=page_size)
+    def list_tasks(self, project_id, page=None, page_size=None, all_pages=False, limit=None):
+        return self._list(f"Projects/{project_id}/Tasks", page=page, page_size=page_size,
+                          all_pages=all_pages, limit=limit)
 
     def get_task(self, project_id, task_id):
         return self.session._get(BASE, f"Projects/{project_id}/Tasks/{task_id}")
@@ -98,8 +94,9 @@ class ProjectsAPI:
     # Time entries (nested under a project)
     # ------------------------------------------------------------------
 
-    def list_time(self, project_id, page=None, page_size=None):
-        return self._list(f"Projects/{project_id}/Time", page=page, page_size=page_size)
+    def list_time(self, project_id, page=None, page_size=None, all_pages=False, limit=None):
+        return self._list(f"Projects/{project_id}/Time", page=page, page_size=page_size,
+                          all_pages=all_pages, limit=limit)
 
     def get_time(self, project_id, time_id):
         return self.session._get(BASE, f"Projects/{project_id}/Time/{time_id}")
@@ -117,5 +114,7 @@ class ProjectsAPI:
     # Project users (read-only)
     # ------------------------------------------------------------------
 
-    def list_project_users(self):
-        return self._list("ProjectUsers")
+    def list_project_users(self, page=None, page_size=None, all_pages=False, limit=None):
+        # The path is plural twice, unlike the resource's name.
+        return self._list("ProjectsUsers", page=page, page_size=page_size,
+                          all_pages=all_pages, limit=limit)

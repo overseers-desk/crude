@@ -31,7 +31,7 @@ from crude_common.config import (
 )
 from crude_common.ldif import LdifSink, PersonMap
 from crude_common.writeio import do_write, merge_update, read_data
-from crude_xero.client import PAGE_SIZE
+from crude_xero.cli_accounting import _list_hint
 from crude_xero.render import emit_list, emit_record
 
 LDIF_HELP = "Output LDIF (inetOrgPerson) instead of a table."
@@ -73,15 +73,6 @@ def _payroll(*args, **kwargs):
 def _a(label: str) -> str:
     """The indefinite article for a resource label, for readable help text."""
     return "an" if label[:1].lower() in "aeiou" else "a"
-
-
-def _list_hint(items: list, fetch_all: bool, limit: Optional[int]) -> None:
-    """Warn (stderr) when a bare list came back a full page, so more likely exist."""
-    if not fetch_all and limit is None and len(items) == PAGE_SIZE:
-        typer.echo(
-            f"Showing the first {PAGE_SIZE}; pass --all for all, or --limit N for more.",
-            err=True,
-        )
 
 
 # Table columns per resource (Payroll AU fields are PascalCase, like Accounting).

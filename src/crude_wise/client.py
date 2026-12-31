@@ -29,6 +29,7 @@ from pathlib import Path
 
 from crude_common import asof
 from crude_common.httpapi import HttpSession
+from crude_common.paging import walk
 
 BASE = "https://api.wise.com"
 SANDBOX_BASE = "https://api.wise-sandbox.com"
@@ -234,21 +235,13 @@ class WiseSession(HttpSession):
     # ------------------------------------------------------------------
 
     def iter_transfers(self, *, params=None, max_items=None):
-        p = dict(params or {})
-        p["profile"] = self.profile_id
-        offset, got = 0, 0
-        while True:
-            p.update({"limit": TRANSFER_PAGE, "offset": offset})
-            page = self.get("/transfers", params=p)
-            page = page if isinstance(page, list) else []
-            for item in page:
-                yield item
-                got += 1
-                if max_items and got >= max_items:
-                    return
-            if len(page) < TRANSFER_PAGE:
-                return
-            offset += len(page)
+        def fetch(count, offset):
+            page = self.get("/transfers", params={
+                **(params or {}), "profile": self.profile_id, "limit": count, "offset": offset})
+            return page if isinstance(page, list) else []
+
+        # Wise documents no cap on `limit`, so a short page is not taken for the last.
+        yield from walk(fetch, TRANSFER_PAGE, limit=max_items or None)
 
     def iter_recipients(self, *, params=None, max_items=None):
         p = dict(params or {})

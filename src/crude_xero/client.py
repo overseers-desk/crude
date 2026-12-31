@@ -18,6 +18,7 @@ import time
 import requests
 
 from crude_common import asof
+from crude_common.output import note_cut
 
 PRODUCT_BASES = {
     "accounting": "https://api.xero.com/api.xro/2.0/",
@@ -330,6 +331,38 @@ class XeroSession:
             if limit is None and not all_pages:
                 break
             page += 1
+        return results[:limit] if limit is not None else results
+
+    def list_items(self, product, path, unwrap, *, params=None, page=None,
+                   page_size=None, limit=None, all_pages=False) -> list:
+        """List a collection of the Assets, Projects or BankFeeds product.
+
+        These answer ``{"pagination": {...}, "items": [...]}``, which the product
+        module's `unwrap` takes the records out of, and page by `page`/`pageSize`.
+        With no size asked for, the page is Xero's own: 10 assets, 50 projects.
+
+        `all_pages` walks to the last page; failing that `page` fetches that one
+        page, and `limit` walks to that many records. A call for none of them stops
+        at the first page and says on stderr when ``pagination.pageCount`` names more.
+        """
+        results = []
+        only = None if all_pages else page
+        number = only or 1
+        while True:
+            query = {**(params or {}), "pageSize": page_size,
+                     "page": number if only or number > 1 else None}
+            query = {k: v for k, v in query.items() if v is not None}
+            data = self._get(product, path, params=query or None)
+            results.extend(unwrap(data))
+            pagination = data.get("pagination") if isinstance(data, dict) else None
+            last = (pagination or {}).get("pageCount") or 1
+            if only or number >= last or (limit is not None and len(results) >= limit):
+                break
+            if limit is None and not all_pages:
+                if page_size is None:
+                    note_cut(len(results), certain=True)
+                break
+            number += 1
         return results[:limit] if limit is not None else results
 
 

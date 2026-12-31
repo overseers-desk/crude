@@ -30,7 +30,8 @@ These were confirmed against a live production account; treat them as ground tru
 
 - **Auth:** the login model above is correct; `expires_at` is an ISO-8601 UTC instant.
 - **List envelope:** page endpoints return `{"items":[...], "has_more": bool}` with `page_num`
-  (0-based) + `page_size`. `balances/current` returns a bare list.
+  (0-based) + `page_size`. `balances/current` returns a bare list. A plain list fetches one page
+  of 100 and says on stderr when `has_more` is true.
 - **Field-name casing is NOT uniform across endpoints.** Verify each endpoint's real keys live
   rather than assuming a convention:
   - `balances/current` is snake_case: `currency`, `total_amount`, `available_amount`,

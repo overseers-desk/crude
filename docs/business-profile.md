@@ -79,9 +79,9 @@ its store code, its `locations/<id>` name, or the full
 used, and with neither, the one location the account manages; several
 locations and no name is an error that lists them.
 
-`review list` pages newest update first and stops at `--limit` (25) reviews,
-or runs to the last page with `--all`. `--since`
-keeps reviews written on or after the date, read as a day in the config's
+`review list` pages newest update first and stops at 25 reviews, saying so on
+stderr, or at `--limit`, or runs to the last page with `--all`. `--since` keeps
+reviews written on or after the date, read as a day in the config's
 `timezone` (the machine's when none is set). `--unreplied` keeps reviews
 awaiting the business's reply; a reply Google rejected is not public, so that
 review counts as unreplied. `review reply` replaces an existing reply.

@@ -74,7 +74,8 @@ crude-atdw listing list --scope all --name "beach" --json
 | `--state STATE` | Filter by `physicalAddress.state` |
 | `--status STATUS` | Filter by `status`; if omitted, INACTIVE listings are excluded by default |
 | `--name TEXT` | Case-insensitive regex match on the `name` field |
-| `--limit N` | Maximum number of results (default 20) |
+| `--limit N` | Maximum number of results (default 20; a call that names no limit and gets 20 says on stderr that there may be more) |
+| `--all` | Fetch every page (ignores `--limit` and `--offset`) |
 | `--offset N` | Number of results to skip (default 0) |
 | `--json` | Print raw JSON array instead of a table |
 

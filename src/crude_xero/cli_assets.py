@@ -114,8 +114,9 @@ def register(app: typer.Typer) -> None:
             "REGISTERED", "--status",
             help="Asset status to list: DRAFT, REGISTERED or DISPOSED (required by Xero).",
         ),
-        page: Optional[int] = typer.Option(None, "--page", help="1-based page number."),
-        limit: Optional[int] = typer.Option(None, "--limit", help="Page size: max records to return (pageSize)."),
+        fetch_all: bool = typer.Option(False, "--all", help="Fetch every page (default: the first page only)."),
+        limit: Optional[int] = typer.Option(None, "--limit", help="Fetch up to N records; with --page or --all, the size of a page."),
+        page: Optional[int] = typer.Option(None, "--page", help="Fetch this one page (1-based)."),
         order_by: Optional[str] = typer.Option(None, "--order-by", help="Field to sort by (orderBy)."),
         output_json: bool = typer.Option(False, "--json", help="Print raw JSON instead of a table."),
     ):
@@ -127,7 +128,9 @@ def register(app: typer.Typer) -> None:
             )
             raise typer.Exit(1)
         try:
-            items = _assets().list_assets(key, page=page, page_size=limit, order_by=order_by)
+            items = _assets().list_assets(
+                key, page=page, page_size=limit, order_by=order_by,
+                all_pages=fetch_all, limit=None if fetch_all else limit)
         except typer.Exit:
             raise
         except Exception as e:

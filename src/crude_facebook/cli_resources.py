@@ -17,7 +17,7 @@ import typer
 from crude_common import asof
 from crude_common.config import site_timezone
 from crude_common.localtime import format_local, localize, parse_iso_utc
-from crude_common.output import emit_list, emit_record
+from crude_common.output import emit_list, emit_record, note_full_page
 from crude_common.writeio import do_write
 from crude_facebook.client import (
     FB_COMMENT_FIELDS,
@@ -29,6 +29,9 @@ from crude_facebook.client import (
 
 _JSON = typer.Option(False, "--json", help="Print the raw JSON of the result.")
 _YES = typer.Option(False, "--yes", "-y", help="Skip the confirmation prompt.")
+
+# Posts a plain `post list` fetches.
+POST_LIMIT = 25
 
 
 def _when(field: str):
@@ -78,7 +81,9 @@ page = typer.Typer(help="Facebook Page profile and insights.")
 def post_list(
     scheduled: bool = typer.Option(
         False, "--scheduled", help="List future-dated scheduled posts instead."),
-    limit: int = typer.Option(25, "--limit", help="Maximum posts to fetch."),
+    limit: Optional[int] = typer.Option(
+        None, "--limit", help=f"Maximum posts to fetch (default {POST_LIMIT})."),
+    fetch_all: bool = typer.Option(False, "--all", help="Fetch every post (ignores --limit)."),
     output_json: bool = _JSON,
 ):
     if scheduled and asof.active():
@@ -87,10 +92,11 @@ def post_list(
     sess = _session()
     edge = "scheduled_posts" if scheduled else "published_posts"
     bound = asof.world_as_of()
+    wanted = None if fetch_all else POST_LIMIT if limit is None else limit
     try:
         if bound is None:
             items = list(sess.iter_edge(
-                f"/{sess.page_id}/{edge}", params={"fields": FB_POST_FIELDS}, max_items=limit))
+                f"/{sess.page_id}/{edge}", params={"fields": FB_POST_FIELDS}, max_items=wanted))
         else:
             # Server filter (`until`) plus belt-and-braces on created_time.
             # The feed edge is reverse-chronological, so posts newer than the
@@ -105,12 +111,13 @@ def post_list(
                     dropped += 1
                     continue
                 items.append(item)
-                if len(items) >= limit:
+                if wanted is not None and len(items) >= wanted:
                     break
             asof.emit_notice("post", dropped, 0)
     except FacebookError as e:
         typer.echo(f"Error fetching posts: {e}", err=True)
         raise typer.Exit(1)
+    note_full_page(len(items), POST_LIMIT, fetch_all, limit)
     emit_list(items, _POST_COLS, "post", output_json)
 
 

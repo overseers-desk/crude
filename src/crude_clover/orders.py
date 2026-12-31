@@ -1,17 +1,18 @@
 """Orders reads for crude-clover.
 
-The orders endpoint filters by ``createdTime`` (UTC epoch ms) and pages by
-offset, but Clover caps offset at 10000, so a busy range cannot be read in one
-pass. ``day_windows`` slices a date range into one window per venue-local day
-(small enough that a single window practically never reaches the cap), and
-``iter_orders`` reads one window, splitting it in half by time only if it still
-overflows. Windows are time-disjoint, so the orders stay unique without
-deduplication.
+The orders endpoint filters by ``createdTime`` or ``modifiedTime`` (UTC epoch
+ms) and pages by offset, but Clover caps offset at 10000, so a busy range cannot
+be read in one pass. ``day_windows`` slices a date range into one window per
+venue-local day (small enough that a single window practically never reaches the
+cap), and a window that still overflows is split in half by time. Windows are
+time-disjoint, so the orders stay unique without deduplication.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import sys
+import time
 from zoneinfo import ZoneInfo
 
 from crude_common import asof
@@ -44,17 +45,41 @@ class OrdersAPI:
     def __init__(self, session):
         self.session = session
 
-    def _page(self, start_ms, end_ms, offset):
-        mid = self.session.merchant_id
-        params = [
-            ("limit", PAGE),
-            ("offset", offset),
-            ("expand", EXPAND),
-            ("filter", f"createdTime>={start_ms}"),
-            ("filter", f"createdTime<={end_ms}"),
-        ]
-        body = self.session.get(f"/v3/merchants/{mid}/orders", params=params)
-        return body.get("elements", [])
+    def _read(self, *filters):
+        """The orders the filters match, expanded: (orders, capped).
+
+        ``capped`` says the read stopped at Clover's offset ceiling, short of the end.
+        """
+        path = f"/v3/merchants/{self.session.merchant_id}/orders"
+        buf, offset = [], 0
+        while offset < OFFSET_CAP:
+            params = [("limit", PAGE), ("offset", offset), ("expand", EXPAND)]
+            params += [("filter", f) for f in filters]
+            elems = self.session.get(path, params=params).get("elements", [])
+            buf.extend(elems)
+            if len(elems) < PAGE:
+                return buf, False
+            offset += PAGE
+        return buf, True
+
+    def _window(self, field, start_ms, end_ms):
+        """Yield every order whose ``field`` time lies in [start_ms, end_ms].
+
+        A window that reaches the offset ceiling is discarded and read again as two
+        disjoint halves, so an arbitrarily busy one is still read in full.
+        """
+        buf, capped = self._read(f"{field}>={start_ms}", f"{field}<={end_ms}")
+        if not capped:
+            yield from buf
+            return
+        if end_ms - start_ms <= 1:
+            print(f"WARNING: over {OFFSET_CAP} orders share {field} {start_ms}; "
+                  "results truncated.", file=sys.stderr)
+            yield from buf
+            return
+        mid_ms = (start_ms + end_ms) // 2
+        yield from self._window(field, start_ms, mid_ms)
+        yield from self._window(field, mid_ms + 1, end_ms)
 
     def get(self, order_id, *, expand=EXPAND):
         """One order by id, expanded."""
@@ -64,20 +89,18 @@ class OrdersAPI:
 
     def iter_modified_since(self, since_ms):
         """Yield orders with modifiedTime >= since_ms, expanded. For incremental
-        syncs: pulls only what changed, not a whole date range."""
-        mid = self.session.merchant_id
-        yield from self.session.iter_elements(
-            f"/v3/merchants/{mid}/orders",
-            expand=EXPAND,
-            filters=[f"modifiedTime>={since_ms}"],
-        )
+        syncs: pulls only what changed, not a whole date range.
+
+        More of them than one read can hold are read again in windows up to now. An
+        order modified after that is past the newest time yielded, so the next sync,
+        which starts there, picks it up.
+        """
+        now_ms = int(time.time() * 1000)
+        buf, capped = self._read(f"modifiedTime>={since_ms}")
+        yield from self._window("modifiedTime", since_ms, now_ms) if capped else buf
 
     def iter_orders(self, start_ms, end_ms):
         """Yield every order created in [start_ms, end_ms], expanded.
-
-        Pages the window; if it reaches the 10000-offset cap it discards the
-        partial read and splits the window in half by time, recursing into each
-        disjoint half (so an arbitrarily busy window is still read in full).
 
         Under WORLD_AS_OF the window's upper edge is clamped to the bound, so
         the server-side ``createdTime<=`` filter is exact: a window entirely
@@ -88,23 +111,4 @@ class OrdersAPI:
             if start_ms > bound_ms:
                 return
             end_ms = min(end_ms, bound_ms)
-        buf = []
-        offset = 0
-        capped = False
-        while True:
-            elems = self._page(start_ms, end_ms, offset)
-            if not elems:
-                break
-            buf.extend(elems)
-            if len(elems) < PAGE:
-                break
-            offset += PAGE
-            if offset >= OFFSET_CAP:
-                capped = True
-                break
-        if not capped or end_ms - start_ms <= 1:
-            yield from buf
-            return
-        mid_ms = (start_ms + end_ms) // 2
-        yield from self.iter_orders(start_ms, mid_ms)
-        yield from self.iter_orders(mid_ms + 1, end_ms)
+        yield from self._window("createdTime", start_ms, end_ms)

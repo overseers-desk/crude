@@ -57,7 +57,7 @@ def wired(monkeypatch):
 
 def test_list_ldif_emits_parseable_entry(wired, capsys):
     cli.list_(name=None, city=None, club=None, email=None, member_state=None,
-              limit=20, offset=0, output_json=False, ldif=True)
+              limit=20, offset=0, fetch_all=False, output_json=False, ldif=True)
     out = capsys.readouterr().out
     lines = out.splitlines()
     assert lines[0] == f"dn: uid=skal-42,{BASE}"
@@ -92,7 +92,7 @@ def test_get_ldif_uses_detail_map(monkeypatch, wired, capsys):
 
 def test_list_json_unchanged(wired, capsys):
     cli.list_(name=None, city=None, club=None, email=None, member_state=None,
-              limit=20, offset=0, output_json=True, ldif=False)
+              limit=20, offset=0, fetch_all=False, output_json=True, ldif=False)
     out = capsys.readouterr().out
     assert json.loads(out) == [LIST_MEMBER]
 

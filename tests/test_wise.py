@@ -130,16 +130,18 @@ def test_activities_follow_the_cursor_until_null(monkeypatch):
     assert calls[1]["url"].endswith("/profiles/11/activities")
 
 
-def test_transfers_page_by_offset_and_stop_on_a_short_page(monkeypatch):
+def test_transfers_page_by_offset_past_a_short_page(monkeypatch):
+    # Wise documents no cap on limit; a server answering 2 of the 100 asked for
+    # may hold more, so only a page with nothing new ends the walk.
     sess = _session(profile_id=11)
-    monkeypatch.setattr(client, "TRANSFER_PAGE", 2)
     calls = _drive(monkeypatch, sess, [
         _Resp(body=[{"id": 1}, {"id": 2}]),
         _Resp(body=[{"id": 3}]),
+        _Resp(body=[]),
     ])
-    assert [t["id"] for t in sess.iter_transfers()] == [1, 2, 3]
-    assert calls[0]["params"]["offset"] == 0 and calls[1]["params"]["offset"] == 2
-    assert calls[0]["params"]["profile"] == 11
+    assert [t["id"] for t in sess.iter_transfers(params={"status": "sent"})] == [1, 2, 3]
+    assert [c["params"]["offset"] for c in calls] == [0, 2, 3]
+    assert calls[0]["params"]["profile"] == 11 and calls[0]["params"]["status"] == "sent"
 
 
 def test_max_items_stops_paging_early(monkeypatch):

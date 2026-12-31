@@ -22,6 +22,7 @@ from crude_common.config import (
 from crude_common.ldif import LdifSink, PersonMap, parse_naive_utc
 from crude_common.localtime import format_local
 from crude_common.output import emit_list, emit_record
+from crude_common.paging import read_list
 from crude_common.statestore import write_or_exit
 
 app = typer.Typer(
@@ -40,6 +41,10 @@ app.add_typer(benefit_app, name="benefit")
 console = Console()
 
 register_claude_command(app)
+
+# What a plain list asks for: the register of benefits, and the others.
+BENEFIT_LIMIT = 50
+LIST_LIMIT = 20
 
 
 def _write_config(config_path: Path, config: dict) -> None:
@@ -195,8 +200,9 @@ def list_(
     club: Optional[int] = typer.Option(None, "--club", help="Filter by club ID (e.g. 330 for Melbourne)."),
     email: Optional[str] = typer.Option(None, "--email", help="Filter by email (exact match)."),
     member_state: Optional[str] = typer.Option(None, "--state", help="Member state (draft/unpaid/done/club_change). Default: excludes 'done'."),
-    limit: int = typer.Option(20, "--limit", help="Maximum number of results."),
+    limit: Optional[int] = typer.Option(None, "--limit", help=f"Maximum number of results (default {LIST_LIMIT})."),
     offset: int = typer.Option(0, "--offset", help="Number of results to skip."),
+    fetch_all: bool = typer.Option(False, "--all", help="Fetch every page (ignores --limit and --offset)."),
     output_json: bool = typer.Option(False, "--json", help="Print raw JSON instead of a table."),
     ldif: bool = typer.Option(False, "--ldif", help="Output LDIF (inetOrgPerson) instead of a table."),
 ):
@@ -226,9 +232,13 @@ def list_(
                 domain.append(["state", "=", member_state])
             else:
                 domain.append(["state", "not in", ["done"]])
-            items = client.search_members(domain, limit=limit, offset=offset)
+
+            def fetch(count, start):
+                return client.search_members(domain, limit=count, offset=start)
         else:
-            items = client.list_members(limit=limit, offset=offset)
+            def fetch(count, start):
+                return client.list_members(limit=count, offset=start)
+        items = read_list(fetch, LIST_LIMIT, fetch_all=fetch_all, limit=limit, offset=offset)
     except Exception as e:
         typer.echo(f"Error fetching members: {e}", err=True)
         raise typer.Exit(1)
@@ -339,7 +349,8 @@ def list_clubs(
 
 @event_app.command("list")
 def list_events(
-    limit: int = typer.Option(20, "--limit", help="Maximum number of events to return."),
+    limit: Optional[int] = typer.Option(None, "--limit", help=f"Maximum number of events to return (default {LIST_LIMIT})."),
+    fetch_all: bool = typer.Option(False, "--all", help="Fetch every page (ignores --limit)."),
     output_json: bool = typer.Option(False, "--json", help="Print raw JSON instead of a table."),
 ):
     """List Skål events (most recent first)."""
@@ -348,7 +359,8 @@ def list_events(
     client = _make_client(config)
 
     try:
-        items = client.list_events(limit=limit)
+        items = read_list(lambda count, start: client.list_events(limit=count, offset=start),
+                          LIST_LIMIT, fetch_all=fetch_all, limit=limit)
     except Exception as e:
         typer.echo(f"Error fetching events: {e}", err=True)
         raise typer.Exit(1)
@@ -366,8 +378,9 @@ def list_events(
 
 @benefit_app.command("list")
 def list_benefits(
-    limit: int = typer.Option(50, "--limit", help="Maximum number of benefits to return."),
+    limit: Optional[int] = typer.Option(None, "--limit", help=f"Maximum number of benefits to return (default {BENEFIT_LIMIT})."),
     offset: int = typer.Option(0, "--offset", help="Number of benefits to skip."),
+    fetch_all: bool = typer.Option(False, "--all", help="Fetch every page (ignores --limit and --offset)."),
     output_json: bool = typer.Option(False, "--json", help="Print raw JSON instead of a table."),
 ):
     """List Skål International member benefits (global, across all clubs).
@@ -380,7 +393,8 @@ def list_benefits(
     client = _make_client(config)
 
     try:
-        items = client.list_benefits(limit=limit, offset=offset)
+        items = read_list(lambda count, start: client.list_benefits(limit=count, offset=start),
+                          BENEFIT_LIMIT, fetch_all=fetch_all, limit=limit, offset=offset)
     except Exception as e:
         typer.echo(f"Error fetching benefits: {e}", err=True)
         raise typer.Exit(1)

@@ -20,7 +20,7 @@ A second account lives in a `[deputy.<name>]` subtable and is selected with `--a
 
 ## 2. Transport and error shape
 
-Base `https://{install}.{geo}.deputy.com/api/v1`, the token as a Bearer header, `dp-meta-option: none` to drop the response envelope. Every object is reached as `/resource/{Object}` with the same verbs: `GET /{id}`, `POST /QUERY` (search, sort, join, start, max), `GET /INFO` (fields, joins), `GET /{id}/HISTORY`, and for the editable objects `POST` to create, `POST /{id}` to update, `DELETE /{id}`. QUERY serves at most 500 records a call; `--all` walks it in pages of 500. The plain `GET /resource/{Object}` list ignores `start` and `max`, so every list in crude goes through QUERY.
+Base `https://{install}.{geo}.deputy.com/api/v1`, the token as a Bearer header, `dp-meta-option: none` to drop the response envelope. Every object is reached as `/resource/{Object}` with the same verbs: `GET /{id}`, `POST /QUERY` (search, sort, join, start, max), `GET /INFO` (fields, joins), `GET /{id}/HISTORY`, and for the editable objects `POST` to create, `POST /{id}` to update, `DELETE /{id}`. QUERY serves at most 500 records a call; `--all`, and a `--limit` above 500, walk it in pages of 500, and a list that stops at its default number of records says so on stderr. The plain `GET /resource/{Object}` list ignores `start` and `max`, so every list in crude goes through QUERY.
 
 An error is a non-2xx status with a body `{"error": {"code": ..., "message": ...}}`, surfaced as `Deputy API error: <message>`. Two messages need reading with care:
 
@@ -38,7 +38,7 @@ An error is a non-2xx status with a body `{"error": {"code": ..., "message": ...
 | `area` | list *(`--all`)*, get, history *(area == OperationalUnit)* |
 | `timesheet` | list *(`--from`, `--to`, `--employee`, `--all`)*, get, history |
 | `leave` | list *(`--employee`, `--all`)*, get, history |
-| `resource <Object>` | list, get, history, query *(`--where`, `--sort`, `--join`, `--json-query`, `--all`)*, info, create, update, delete |
+| `resource <Object>` | list *(`--start`, `--all`)*, get, history, query *(`--where`, `--sort`, `--join`, `--json-query`, `--start`, `--max`, `--all`)*, info, create, update, delete |
 | *(token)* | `me` |
 
 `--json` on any read prints the raw structure. Tables show a shift's `StartTime` and `EndTime` (Unix seconds in the API) as clock times in the configured timezone and a business `Date` as the day. `--where` takes `Field op value` with op one of eq ne gt ge lt le lk nk in nn is ns; `in`/`nn` take a comma-separated value. Writes take a JSON body from `--data`, `-f`, or stdin; `delete` prompts unless `--yes`.

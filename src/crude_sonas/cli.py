@@ -28,7 +28,7 @@ from crude_common.config import (
     site_timezone,
 )
 from crude_common.ldif import LdifSink, PersonMap, parse_epoch_ms
-from crude_common.output import emit_list
+from crude_common.output import emit_list, note_cut, note_full_page
 from crude_sonas.client import (
     EPOCH_1900_MS,
     EPOCH_2100_MS,
@@ -75,6 +75,10 @@ app.add_typer(tasting_app, name="tasting")
 console = Console()
 
 register_claude_command(app)
+
+# Rows a plain catalog list fetches, and entries a plain `activity list`.
+CATALOG_LIMIT = 50
+ACTIVITY_LIMIT = 50
 
 
 def _make_client(config: dict):
@@ -398,21 +402,23 @@ def _matches(value, term: str) -> bool:
 
 
 def _tabular_list(table: str, data_pub: str, columns: Optional[List[Tuple[str, str]]],
-                  output_json: bool, what: str, limit: int = 50, search: str = "",
+                  output_json: bool, what: str, limit: Optional[int] = None,
+                  fetch_all: bool = False, search: str = "",
                   selector: Optional[dict] = None, collection: Optional[str] = None) -> None:
     """List command body for aldeed:tabular tables (the two-step in docs/sonas.md §5).
 
     Pass ``collection`` when it is known: the auto-detect mode misses documents
     already in the store (e.g. the logged-in user's doc for UserList). ``search``
     filters client-side: the catalog tables all declare ``searching: false`` and
-    ignore the wire searchTerm (docs/sonas.md §6.4), so the rows (fetched wide)
-    are matched here instead.
+    ignore the wire searchTerm (docs/sonas.md §6.4), so every row is read and
+    matched here instead.
     """
+    wanted = CATALOG_LIMIT if limit is None else limit
     client = _client()
     try:
         rows, info = client.read_tabular(
             table, data_pub=data_pub, selector=selector,
-            limit=max(limit, 500) if search else limit, search=search,
+            limit=None if fetch_all or search else wanted, search=search,
             collection=collection,
         )
     except Exception as e:
@@ -427,13 +433,18 @@ def _tabular_list(table: str, data_pub: str, columns: Optional[List[Tuple[str, s
             err=True,
         )
     if search:
-        rows = [r for r in rows if _matches(r, search)][:limit]
+        rows = [r for r in rows if _matches(r, search)]
+        matched = len(rows)
+        if limit is not None and not fetch_all:
+            rows = rows[:limit]
+    elif rows and not fetch_all and limit is None and (info.get("recordsFiltered") or 0) > len(rows):
+        note_cut(len(rows), certain=True)
     rows = asof.current_state(rows, f"{what}s (mutable catalog)")
     _emit(rows, output_json, columns=columns, what=what)
     if output_json:
         return
     if search:
-        typer.echo(f"{len(rows)} of {info.get('recordsTotal')} record(s) match {search!r}.")
+        typer.echo(f"{matched} of {info.get('recordsTotal')} record(s) match {search!r}.")
     elif info.get("recordsFiltered") is not None and info.get("recordsTotal") is not None:
         typer.echo(f"{info['recordsFiltered']} of {info['recordsTotal']} record(s).")
 
@@ -2036,23 +2047,33 @@ def terms_delete(
 @activity_app.command("list")
 def activity_list(
     event_id: str = typer.Argument(..., help="Event document id."),
-    limit: int = typer.Option(50, "--limit", help="Newest entries to fetch."),
+    limit: Optional[int] = typer.Option(
+        None, "--limit", help=f"Newest entries to fetch (default {ACTIVITY_LIMIT})."),
+    fetch_all: bool = typer.Option(False, "--all", help="Fetch every entry (ignores --limit)."),
     output_json: bool = typer.Option(False, "--json", help="Print raw JSON."),
 ):
     """List an event's activity log (eventActivities publication, collection
     `activities`). Entries carry a readable `text`. The Verified column shows the
     verification date, empty for unverified; --json adds `verified`, true or
     false, to each entry."""
+    # The publication takes only how many of the newest entries to send, so --all
+    # asks for more until it is sent fewer than it asked for.
+    wanted = 500 if fetch_all else ACTIVITY_LIMIT if limit is None else limit
     client = _client()
     _require_event(client, event_id)
     try:
-        acts = client.read_pub("eventActivities", [event_id, limit],
-                               collection="activities")
+        while True:
+            acts = client.read_pub("eventActivities", [event_id, wanted],
+                                   collection="activities")
+            if not fetch_all or len(acts) < wanted:
+                break
+            wanted *= 4
     except Exception as e:
         typer.echo(f"Error fetching activities: {e}", err=True)
         raise typer.Exit(1)
     finally:
         client.close()
+    note_full_page(len(acts), ACTIVITY_LIMIT, fetch_all, limit)
     acts = _asof_filter(acts, "activity")
     acts.sort(key=lambda a: (a.get("createdAt") or {}).get("$date", 0)
               if isinstance(a.get("createdAt"), dict) else 0)
@@ -2380,12 +2401,14 @@ def _make_catalog_app(label: str, help_text: str, table: str, data_pub: str,
 
     @sub.command("list", help=f"List {label}s ({table} table).")
     def _list(
-        limit: int = typer.Option(50, "--limit", help="Rows to fetch."),
-        search: str = typer.Option("", "--search", help="Search term (the table's searchable columns)."),
+        limit: Optional[int] = typer.Option(
+            None, "--limit", help=f"Rows to show (default {CATALOG_LIMIT}; every match with --search)."),
+        fetch_all: bool = typer.Option(False, "--all", help="Fetch every row (ignores --limit)."),
+        search: str = typer.Option("", "--search", help="Keep the rows with this text in any field; every row is read."),
         output_json: bool = typer.Option(False, "--json", help="Print raw JSON."),
     ):
-        _tabular_list(table, data_pub, columns, output_json, label,
-                      limit=limit, search=search, collection=collection)
+        _tabular_list(table, data_pub, columns, output_json, label, limit=limit,
+                      fetch_all=fetch_all, search=search, collection=collection)
 
     @sub.command("get", help=f"Show one {label} ({table} row by id).")
     def _get(

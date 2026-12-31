@@ -378,7 +378,7 @@ def test_deputy_shows_shift_times_in_the_configured_zone(kolkata_machine, monkey
     start = int(datetime(2026, 10, 2, 22, tzinfo=timezone.utc).timestamp())
     shift = {"Id": 1, "Date": "2026-10-03T00:00:00+10:00", "StartTime": start,
              "EndTime": start + 27000, "OperationalUnit": 4, "Employee": 73}
-    client = SimpleNamespace(query_resource=lambda *a, **kw: [shift],
+    client = SimpleNamespace(paginate_query=lambda *a, **kw: [shift],
                              get_resource=lambda obj, id: shift)
     monkeypatch.setattr(cli, "find_config", lambda: "config.toml")
     monkeypatch.setattr(cli, "read_config", lambda _p: {})
@@ -439,7 +439,7 @@ def test_skal_event_start_is_shown_in_the_configured_zone(kolkata_machine, monke
 
     events = [{"id": 1, "name": "Dinner", "date_begin": "2026-10-02 14:00:00"},
               {"id": 2, "name": "Undated", "date_begin": False}]
-    client = SimpleNamespace(list_events=lambda limit=20: events)
+    client = SimpleNamespace(list_events=lambda limit=20, offset=0: events)
     monkeypatch.setattr(cli, "find_config", lambda: "config.toml")
     monkeypatch.setattr(cli, "read_config", lambda _p: {})
     monkeypatch.setattr(cli, "_make_client", lambda _c: client)

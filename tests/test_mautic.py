@@ -124,10 +124,9 @@ class _StubSession:
 
     instance_url = "https://mautic.example.com"
 
-    def get(self, path, *, params=None):
-        if path == "/forms":
-            return {"total": 1, "forms": [FORM]}
-        raise AssertionError(f"unexpected GET {path}")
+    def iter_rows(self, path, entity):
+        assert (path, entity) == ("/forms", "forms")
+        return iter([FORM])
 
     def one(self, path, entity_singular):
         return FORM

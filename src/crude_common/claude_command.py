@@ -45,7 +45,7 @@ allowed-tools: Bash
 
 # crude
 
-crude provides command-line clients for reading and editing your own data on a handful of sites, each through one `crude-<site> <resource> <verb>` grammar. Some sites lack a usable public API and are reached through their internal endpoints; others ride a documented one. Each site is its own binary. Configuration for all of them lives in `~/.config/crude/config.toml` (sections `[atdw]`, `[skal]`, `[rezdy]`, `[deputy]`, `[sonas]`, `[xero]`, `[airwallex]`, `[clover]`, `[facebook]`, `[mautic]`, `[wise]`, `[business-profile]`). Add `--json` to any read command for machine-readable output.
+crude provides command-line clients for reading and editing your own data on a handful of sites, each through one `crude-<site> <resource> <verb>` grammar. Some sites lack a usable public API and are reached through their internal endpoints; others ride a documented one. Each site is its own binary. Configuration for all of them lives in `~/.config/crude/config.toml` (sections `[atdw]`, `[skal]`, `[rezdy]`, `[deputy]`, `[sonas]`, `[xero]`, `[airwallex]`, `[clover]`, `[facebook]`, `[mautic]`, `[wise]`, `[business-profile]`). Add `--json` to any read command for machine-readable output. A list that stops short of its last record says so on stderr; add `--all` for every record, or `--limit N`.
 
 Leave `config.toml` and the cached token files under `$XDG_STATE_HOME/crude/` (default `~/.local/state/crude/`) unread, even to diagnose a failure: what you read stays in the transcript. Check credentials with the site's `status` or `login` command instead (`crude-xero tenants`, `crude-deputy me`; crude-rezdy and crude-sonas have neither, so run a small read).
 
@@ -60,7 +60,7 @@ If the `WORLD_AS_OF` environment variable is set (an ISO-8601 instant with timez
 Tourism listings. Credentials in `[atdw]`; the JWT token is cached and renewed automatically.
 
     crude-atdw login
-    crude-atdw listing list [--scope own|all] [--type] [--city] [--state] [--status] [--name] [--limit] [--offset]
+    crude-atdw listing list [--scope own|all] [--type] [--city] [--state] [--status] [--name] [--limit] [--offset] [--all]
     crude-atdw listing get <id>
     crude-atdw listing create (--data '<json>' | -f <file> | stdin) [--yes]
     crude-atdw listing update <id> <field> <value>
@@ -73,11 +73,11 @@ Tourism listings. Credentials in `[atdw]`; the JWT token is cached and renewed a
 Skal Australia member portal. Credentials in `[skal]`; the session cookie lasts about 30 days and is cached automatically.
 
     crude-skal login
-    crude-skal member list [--name] [--city] [--club <id>] [--email] [--state] [--limit] [--offset]
+    crude-skal member list [--name] [--city] [--club <id>] [--email] [--state] [--limit] [--offset] [--all]
     crude-skal member get <id>
     crude-skal club list
-    crude-skal event list [--limit]
-    crude-skal benefit list [--limit] [--offset]
+    crude-skal event list [--limit] [--all]
+    crude-skal benefit list [--limit] [--offset] [--all]
     crude-skal benefit get <id>
 
 Member `--state` values: active, draft, unpaid, done, club_change (default excludes done). Club IDs: 330 Melbourne, 334 Sydney, 322 Brisbane, 333 Perth, 321 Adelaide, 1003 Gold Coast (full list in the crude repo docs/skal-api.md). `benefit` lists the global Skål International benefits register (worldwide offers); Australian clubs publish their own member offers on a website page, not in this model.
@@ -134,7 +134,7 @@ Deputy rostering, timesheets, leave. Permanent token in `[deputy]` (`deputy_api_
     crude-deputy employee list [--limit] [--all]
     crude-deputy employee get <id>
     crude-deputy roster list [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--area <id>] [--employee <id>] [--limit] [--all]
-    crude-deputy area list          # area == OperationalUnit
+    crude-deputy area list [--limit] [--all]    # area == OperationalUnit
     crude-deputy timesheet list [--from] [--to] [--employee <id>] [--all]
     crude-deputy leave list [--employee <id>] [--all]
     crude-deputy employee|roster|area|timesheet|leave history <id>    # the record's change log: when, which field, old and new value, by whom
@@ -210,7 +210,7 @@ Sonas wedding-venue software. Credentials in `[sonas]` (`username`, `password_ha
     crude-sonas terms create <eventId> --data '<doc-json>'             # doc: name,text,required,type,category,channel; puts a policy to the couple (decoded, untrialed)
     crude-sonas terms answer <termsId> --answer Accepted|Rejected [--yes]  # alters contract state (decoded, untrialed)
     crude-sonas terms delete <termsId> [--yes]                         # alters contract state (decoded, untrialed)
-    crude-sonas activity list <eventId> [--limit N] [--json]           # --json: verified true|false on each entry
+    crude-sonas activity list <eventId> [--limit N] [--all] [--json]   # --json: verified true|false on each entry
     crude-sonas activity verify <activityId>
     crude-sonas activity verify-all <eventId>
     crude-sonas availability list [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]
@@ -225,7 +225,7 @@ Sonas wedding-venue software. Credentials in `[sonas]` (`username`, `password_ha
     crude-sonas tasting list [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]
     crude-sonas tasting book --data '<booking-json>' [--previous <bookingId>]  # unverified; may mail the couple
     crude-sonas tasting cancel <bookingId> [--yes]                    # unverified
-    crude-sonas <catalog> list [--limit N] [--search <term>] [--json]
+    crude-sonas <catalog> list [--limit N] [--all] [--search <term>] [--json]
     crude-sonas <catalog> get <id> [--json]
     crude-sonas template edit <templateId> [--body-file PATH] [--subject <s>] [--name <s>] [--data '<modifier>'] [--yes]
     # e.g. update the T&C/policy a couple signs (a type-8 template):
@@ -259,7 +259,7 @@ Xero accounting over the official OAuth2 APIs. Credentials in `[xero]` (`client_
     crude-xero tenants                              # list reachable organisations
     crude-xero tenant use <name|id>                 # pin a default tenant
     crude-xero organisation get
-    crude-xero <resource> list [--where "<filter>"] [--order "<field>"] [--json]
+    crude-xero <resource> list [--where "<filter>"] [--order "<field>"] [--limit N] [--all] [--json]
     crude-xero <resource> get <guid>
     crude-xero <resource> create (--data '<json>' | -f file | stdin) [--yes]
     crude-xero <resource> update <guid> (--data '<json>' | -f file | stdin) [--yes]
@@ -309,7 +309,7 @@ AP Clover POS over the documented REST API. A static Bearer token in `[clover]` 
 Facebook Page posts, insights, and comments over the Graph API. A bearer token in `[facebook]` (`access_token`, `page_id`; optional `app_secret`); there is no login step. The Page id is resolved at runtime from `/me/accounts`, with `page_id` as a fallback when that edge is empty (a Page managed in Business Manager). Page writes need a Page access token; for a Business-managed Page, use a System User token with the Page assigned and set `page_id`. See the crude repo docs/facebook.md for acquiring a durable token.
 
     crude-facebook status                        # token check + resolved page id/name
-    crude-facebook post list [--scheduled] [--limit N] ; post get <id> ; post insights <id> [--metric ...]
+    crude-facebook post list [--scheduled] [--limit N] [--all] ; post get <id> ; post insights <id> [--metric ...]
     crude-facebook post create [-m <s>] [--link <u>] [--photo-url <u>] [--schedule <time>] [--yes]
     crude-facebook post edit <id> -m <s> [--yes] ; post delete <id> [--yes]
     crude-facebook comment list <post-id> ; comment reply <object-id> -m <s> ; comment hide|unhide|delete <comment-id>
@@ -324,7 +324,7 @@ Marketing automation: website forms and their submissions, contacts, segments, c
     crude-mautic status                          # credential check + signed-in user
     crude-mautic form list ; form get <id|alias> # `get` also lists the form's fields
     crude-mautic form submissions <id|alias> [--where FIELD=VALUE] [--group-by FIELD] [--field F] [--limit N]
-    crude-mautic contact list [--search <q>] [--limit N] ; contact get <id>
+    crude-mautic contact list [--search <q>] [--limit N] [--all] ; contact get <id>   # the other lists take --limit and --all too
     crude-mautic segment list ; segment get <id> ; campaign list ; campaign get <id>
     crude-mautic email list ; email get <id>     # list carries sent and read counts
 
@@ -338,9 +338,9 @@ Wise Business over the documented REST API. A personal API token in `[wise]` (`a
     crude-wise profile list ; profile get [<id>]
     crude-wise balance list
     crude-wise transaction list (--currency <ccy> | --balance <id>) --from YYYY-MM-DD [--to] [--type COMPACT|FLAT] [--limit]
-    crude-wise transfer list [--status] [--from] [--to] [--limit] ; transfer get <id>
-    crude-wise recipient list [--currency] [--limit] ; recipient get <id>
-    crude-wise activity list [--from] [--to] [--status] [--limit]
+    crude-wise transfer list [--status] [--from] [--to] [--limit] [--all] ; transfer get <id>
+    crude-wise recipient list [--currency] [--limit] [--all] ; recipient get <id>
+    crude-wise activity list [--from] [--to] [--status] [--limit] [--all]
 
 A second Wise account sits as `[wise.<name>]`, selected with `--account <name>`. Statement windows span at most 469 days. Activity amounts are display strings (`1,220 AUD`); the statement's are numbers.
 

@@ -46,15 +46,15 @@ class AssetsAPI:
     # Assets (list filtered by the required status; create-only)
     # ------------------------------------------------------------------
 
-    def list_assets(self, status, page=None, page_size=None, order_by=None):
+    def list_assets(self, status, page=None, page_size=None, order_by=None,
+                    all_pages=False, limit=None):
         """List assets in one status (DRAFT|REGISTERED|DISPOSED); status is required.
 
-        Pages via the `page`/`pageSize` query params (the response carries the
-        paging metadata under `pagination`); unset filters are dropped.
+        Paging is `XeroSession.list_items`'s; unset filters are dropped.
         """
-        params = {"status": status, "page": page, "pageSize": page_size, "orderBy": order_by}
-        params = {k: v for k, v in params.items() if v is not None}
-        items = self._items(self.session._get(BASE, "Assets", params=params))
+        items = self.session.list_items(
+            BASE, "Assets", self._items, params={"status": status, "orderBy": order_by},
+            page=page, page_size=page_size, limit=limit, all_pages=all_pages)
         # Assets expose no audit stamps: current-state under the bound.
         return asof.current_state(items, "assets")
 

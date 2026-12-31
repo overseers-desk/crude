@@ -225,4 +225,4 @@ def test_list_project_users_unwraps_items(monkeypatch):
 
     assert out == [{"userId": "u1"}, {"userId": "u2"}]
     assert calls[0]["method"] == "GET"
-    assert calls[0]["url"].endswith("/projects.xro/2.0/ProjectUsers")
+    assert calls[0]["url"].endswith("/projects.xro/2.0/ProjectsUsers")  # plural twice

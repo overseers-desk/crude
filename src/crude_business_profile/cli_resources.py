@@ -21,10 +21,13 @@ from crude_business_profile.client import (
 from crude_common import asof
 from crude_common.config import site_timezone
 from crude_common.localtime import format_local, parse_iso_utc, to_utc_iso
-from crude_common.output import emit_list, emit_record
+from crude_common.output import emit_list, emit_record, note_full_page
 from crude_common.writeio import do_write
 
 SITE = "business-profile"
+
+# Reviews a plain `review list` keeps.
+REVIEW_LIMIT = 25
 
 _JSON = typer.Option(False, "--json", help="Print the raw JSON of the result.")
 _YES = typer.Option(False, "--yes", "-y", help="Skip the confirmation prompt.")
@@ -108,7 +111,8 @@ def review_list(
     unreplied: bool = typer.Option(
         False, "--unreplied", help="Only reviews awaiting the business's reply."),
     all_: bool = typer.Option(False, "--all", help="Every review, however many pages."),
-    limit: int = typer.Option(25, "--limit", help="Maximum reviews to keep (ignored with --all)."),
+    limit: Optional[int] = typer.Option(
+        None, "--limit", help=f"Maximum reviews to keep (default {REVIEW_LIMIT}; ignored with --all)."),
     output_json: bool = _JSON,
 ):
     sess = _session()
@@ -118,11 +122,13 @@ def review_list(
         asof.check_window_start(to_utc_iso(since, tz=_zone()), "--since")
         since_dt = parse_iso_utc(to_utc_iso(since, tz=_zone()))
     try:
+        wanted = REVIEW_LIMIT if limit is None else limit
         items = sess.reviews(resource, since=since_dt, unreplied=unreplied,
-                             limit=None if all_ else limit)
+                             limit=None if all_ else wanted)
     except BusinessProfileError as e:
         typer.echo(f"Error fetching reviews: {e}", err=True)
         raise typer.Exit(1)
+    note_full_page(len(items), REVIEW_LIMIT, all_, limit)
     items = asof.bound_records(items, created="createTime", modified="updateTime", what="review")
     emit_list(items, _REVIEW_COLS, "review", output_json)
 

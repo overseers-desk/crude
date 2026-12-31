@@ -568,7 +568,7 @@ def test_facebook_post_list_until_and_created_time_belt(bound, monkeypatch, caps
     ]
     seen = {}
     monkeypatch.setattr(fbr, "_session", lambda: _fb_session_stub(posts, seen))
-    fbr.post_list(scheduled=False, limit=2, output_json=True)
+    fbr.post_list(scheduled=False, limit=2, fetch_all=False, output_json=True)
     assert seen["params"]["until"] == str(asof.bound_s())      # server filter sent
     out = json.loads(capsys.readouterr().out)
     assert [p["id"] for p in out] == ["p2", "p1"]              # belt keeps walking past drops
@@ -582,7 +582,7 @@ def test_facebook_scheduled_posts_refuse(bound, monkeypatch):
     monkeypatch.setattr(fbr, "_session",
                         lambda: pytest.fail("refused read built a session"))
     with pytest.raises(typer.Exit):
-        fbr.post_list(scheduled=True, limit=25, output_json=False)
+        fbr.post_list(scheduled=True, limit=25, fetch_all=False, output_json=False)
 
 
 def test_facebook_insights_refuse(bound, monkeypatch):
@@ -807,7 +807,7 @@ def test_atdw_listings_flagged_never_dropped(bound, monkeypatch, capsys):
     monkeypatch.setattr(acli, "find_config", lambda: "config.toml")
     monkeypatch.setattr(acli, "_make_client", lambda config: stub)
     acli.list_(scope="own", listing_type=None, city=None, state=None, status=None,
-               name=None, limit=20, offset=0, output_json=True)
+               name=None, limit=20, offset=0, fetch_all=False, output_json=True)
     out = json.loads(capsys.readouterr().out)
     assert [l["id"] for l in out] == ["L1", "L2"]              # nothing dropped
     assert asof.MARKER_KEY not in out[0]
@@ -843,7 +843,7 @@ def test_wise_transfers_clamped_and_filtered(bound, monkeypatch, capsys):
     monkeypatch.setattr("crude_common.config.find_config", lambda: "config.toml")
     monkeypatch.setattr("crude_common.config.read_config", lambda p: {})
     cli_resources.transfer_list(status=None, from_=None, to="2026-07-13", limit=25,
-                                output_json=True)
+                                fetch_all=False, output_json=True)
     assert seen["params"]["createdDateEnd"] == BOUND_Z          # user's later date clamped
     out = capsys.readouterr()
     assert '"id": 1' in out.out and '"id": 2' not in out.out   # created-after dropped
@@ -866,7 +866,8 @@ def test_wise_activities_until_clamped_and_mutated_flagged(bound, monkeypatch, c
 
     monkeypatch.setattr(sess.session, "request", fake)
     monkeypatch.setattr(cli_resources, "_session", lambda: sess)
-    cli_resources.activity_list(status=None, from_=None, to=None, limit=25, output_json=True)
+    cli_resources.activity_list(status=None, from_=None, to=None, limit=25,
+                                fetch_all=False, output_json=True)
     assert seen["params"]["until"] == BOUND_Z                  # bound injected server-side
     out = capsys.readouterr().out
     assert '"id": "a"' in out and '"id": "b"' not in out

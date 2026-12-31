@@ -174,7 +174,8 @@ login token. crude auto-discovers `tenantId` from the logged-in user record
 - **The aldeed:tabular two-step** drives every list view (`*List`, etc.):
   1. `tabular_getInfo(tableName, selector, sort, skip, limit, searchTerm)` →
      publishes one doc into `tabular_records` with `{ids:[...], recordsTotal,
-     recordsFiltered}`.
+     recordsFiltered}`. It answers at most 100 ids however many `limit` asks for, so
+     a longer list is walked by `skip`.
   2. Subscribe to that table's **data pub** with the ids to receive the
      documents. Tables that define no custom data pub are served by
      aldeed:tabular's built-in `tabular_genericPub(tableName, ids, projection)`
@@ -565,7 +566,7 @@ delivering into these collections:
 All eight declare `searching: false` in their tabular definitions and ignore
 `tabular_getInfo`'s searchTerm (confirmed live: counts stay unfiltered; on
 `EventList` the same term does change the counts), so crude's `--search`
-filters the fetched rows client-side. `get <id>` is the same two-step with
+reads every row and filters them client-side. `get <id>` is the same two-step with
 selector `{_id: ...}`; pass the collection name explicitly, since the
 new-docs-only auto-detect misses documents already in the store (the
 logged-in user's own `users` doc).

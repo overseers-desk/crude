@@ -66,7 +66,7 @@ The seven product base paths, all under `https://api.xero.com/`:
 
 All seven products have command coverage. BankFeeds and Finance are wired but access-gated: Xero must grant the app restricted API access before their scopes can be consented (see Section 5).
 
-**Paging.** Accounting collections page through the `page` query parameter, 100 records a page. A `list` returns the first page by default; `--all` walks every page, and `--limit N` collects up to N records across pages (`--all` wins if both are given). Journals are the exception — they page by an `offset` cursor set to the trailing `JournalNumber` of the previous chunk (`journal list --offset N` starts after that number). List commands take Xero's own `--where` filter and `--order` sort expressions, except the read-only flat collections (branding themes, budgets, currencies, payment services) which take neither.
+**Paging.** A `list` returns the first page by default and says on stderr when more follow; `--all` walks every page, and `--limit N` collects up to N records across pages (`--all` wins if both are given). Accounting, Payroll and Files page 100 records at a time. Assets, Projects and BankFeeds answer with a `pagination` object whose `pageCount` crude reads, on pages of Xero's own size unless one is asked for: 10 assets, 50 projects, tasks, time entries or project users. Journals are the exception — they page by an `offset` cursor set to the trailing `JournalNumber` of the previous chunk (`journal list --offset N` starts after that number). List commands take Xero's own `--where` filter and `--order` sort expressions, except the read-only flat collections (branding themes, budgets, currencies, payment services) which take neither.
 
 **Rate limits.** A `429` is retried once after honouring the `Retry-After` header, bounded at 60 seconds so a single call cannot hang.
 
@@ -163,7 +163,7 @@ The Fixed Assets register. Assets and asset types are create-only (the API expos
 | `asset-type` | list, create |
 | `asset-settings` **(ro)** | get |
 
-- `asset list` requires a status filter: `--status DRAFT|REGISTERED|DISPOSED` (default `REGISTERED`), and pages on the Assets product's own `{pagination, items}` envelope via `--page` and `--limit` (the page size, `pageSize`), with `--order-by` for the sort field.
+- `asset list` requires a status filter: `--status DRAFT|REGISTERED|DISPOSED` (default `REGISTERED`), with `--order-by` for the sort field. `--limit` is also the page size asked for (`pageSize`), so `--all --limit 100` walks in pages of 100 instead of Xero's 10; `--page N` fetches that one page.
 
 ### Projects (`projects.xro/2.0`)
 
@@ -177,7 +177,7 @@ The Projects time-tracking product: projects, their nested tasks and time entrie
 | `project-user` **(ro)** | list |
 
 - `project update` is a PATCH status change rather than a full-object read-merge-write: pass `--status <state>` (e.g. `INPROGRESS`, `CLOSED`) or a JSON `--data` body.
-- `task` and `time-entry` verbs take `--project <id>` (the parent) plus the child id as an argument where one is needed. Their `list` accepts `--page`/`--page-size`; `project list` also takes `--states` and `--contact` filters. `update` on a task or time entry is the usual read-merge-write PUT.
+- `task` and `time-entry` verbs take `--project <id>` (the parent) plus the child id as an argument where one is needed. Every `list` here takes `--all`, `--limit`, `--page` (that one page) and `--page-size` (1 to 500); `project list` also takes `--states` and `--contact` filters. `update` on a task or time entry is the usual read-merge-write PUT.
 
 ### Payroll AU (`payroll.xro/1.0`)
 
@@ -208,7 +208,7 @@ Bank-feed connections and the statements pushed against them. **Access-gated**: 
 | `feed-connection` | list, get, create, *delete* |
 | `statement` | list, get, create |
 
-- Both `list` verbs page on `--page`/`--page-size`.
+- Both `list` verbs take `--all`, `--limit`, `--page` and `--page-size`.
 - `create` on either resource takes a batch body `{"items":[{...}]}`. `feed-connection delete` POSTs a delete-request batch of the same shape, because BankFeeds exposes no HTTP DELETE.
 
 ### Finance (`finance.xro/1.0`)

@@ -22,6 +22,7 @@ from urllib.parse import quote
 import requests
 
 from crude_common import asof
+from crude_common.paging import record_key, walk
 
 PROD_BASE = "https://api.rezdy.com"
 STAGING_BASE = "https://api.rezdy-staging.com"
@@ -546,35 +547,12 @@ class RezdyClient:
     # Whole-list walks: every record of a list, however many pages it takes
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _record_key(record):
-        """What makes a record the same record again: its id, else all of it."""
-        if isinstance(record, dict) and record.get("id") is not None:
-            return ("id", record["id"])
-        return ("all", json.dumps(record, sort_keys=True, default=str))
-
     def walk(self, fetch, page: int = PAGE) -> list:
-        """Every record of a list that pages by offset.
+        """Every record of a list that pages by offset (see crude_common.paging).
 
-        `fetch(limit, offset)` returns one page. The walk ends on a short page, and
-        also on a full page with nothing new in it, which is what an endpoint that
-        ignores `offset` answers with (the same first page, however far on one
-        asks); without that stop such a list would never end. A record seen twice
-        is kept once.
+        Rezdy fills a page whenever it has the records, so a short one is the last.
         """
-        seen, out, offset = set(), [], 0
-        while True:
-            got = fetch(page, offset)
-            fresh = 0
-            for record in got:
-                key = self._record_key(record)
-                if key not in seen:
-                    seen.add(key)
-                    out.append(record)
-                    fresh += 1
-            if len(got) < page or fresh == 0:
-                return out
-            offset += page
+        return walk(fetch, page, short_page_ends=True)
 
     def all_products(self, search: str = None) -> list:
         return self.walk(lambda n, o: self.list_products(search=search, limit=n, offset=o))
@@ -651,7 +629,7 @@ class RezdyClient:
                     return
                 gaps.append((a.strftime(_LOCAL), b.strftime(_LOCAL)))
             for session in got:
-                found.setdefault(self._record_key(session), session)
+                found.setdefault(record_key(session), session)
 
         first = lo.date().replace(day=1)
         while first <= hi.date():
@@ -680,7 +658,7 @@ class RezdyClient:
         def sweep(prefix, depth):
             got = self.list_extras(prefix)
             for extra in got:
-                found.setdefault(self._record_key(extra), extra)
+                found.setdefault(record_key(extra), extra)
             if len(got) >= EXTRA_CAP:
                 if depth >= _PREFIX_DEPTH:
                     capped.append(prefix)
@@ -697,7 +675,7 @@ class RezdyClient:
         for name in dict.fromkeys(n for n in names if n):
             for extra in self.list_extras(name):
                 if extra.get("name") == name:
-                    found.setdefault(self._record_key(extra), extra)
+                    found.setdefault(record_key(extra), extra)
         return list(found.values())
 
     # ------------------------------------------------------------------

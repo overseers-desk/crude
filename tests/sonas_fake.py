@@ -21,6 +21,9 @@ from collections import deque
 from types import SimpleNamespace
 from urllib.parse import quote
 
+# aldeed:tabular table -> the collection its rows are in (docs/sonas.md §6.4).
+TABLES = {"EventList": "events", "SuppliersList": "suppliers"}
+
 TENANT = "TENANT"
 NOW_MS = 1_795_651_200_000  # 2026-11-26T00:00:00Z, the fake's today
 
@@ -70,6 +73,7 @@ class FakeSonas:
             "events": {},
             "categories": {},
             "activities": {},
+            "suppliers": {},
         }
 
     def install(self, monkeypatch):
@@ -191,13 +195,14 @@ class FakeSonas:
     def pub_eventActivities(self, _event_id, limit):
         return self.docs("activities", list(self.collections["activities"])[-limit:])
 
+    def pub_tabular_genericPub(self, table, ids, _fields):
+        return self.docs(TABLES[table], ids)
+
     def pub_tabular_getInfo(self, table, selector, _sort, skip, limit, _search):
-        if table != "EventList":
-            raise AssertionError(f"the fake does not serve the table {table}")
-        found = [i for i, doc in self.collections["events"].items() if matches(doc, selector)]
-        if "status" not in selector:
-            found = [i for i in found
-                     if (ms(self.collections["events"][i].get("date")) or 0) >= NOW_MS]
+        docs = self.collections[TABLES[table]]
+        found = [i for i, doc in docs.items() if matches({**doc, "_id": i}, selector)]
+        if table == "EventList" and "status" not in selector:
+            found = [i for i in found if (ms(docs[i].get("date")) or 0) >= NOW_MS]
         page = found[skip:skip + min(limit, self.ID_CAP)]
         return [("tabular_records", table, {
             "ids": page, "recordsTotal": len(found), "recordsFiltered": len(found)})]

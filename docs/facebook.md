@@ -67,7 +67,7 @@ not own.
 
 ```
 crude-facebook status                        # token check + resolved page id/name
-crude-facebook post list [--scheduled] [--limit N]
+crude-facebook post list [--scheduled] [--limit N] [--all]
 crude-facebook post get <id>
 crude-facebook post insights <id> [--metric ...]
 crude-facebook post create [-m <s>] [--link <u>] [--photo-url <u>] [--schedule <time>] [--yes]

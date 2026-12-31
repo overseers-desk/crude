@@ -9,6 +9,7 @@ import requests
 
 from crude_common import asof
 from crude_common.config import account
+from crude_common.paging import walk
 from crude_common.statestore import atomic_write, state_path
 
 API_BASE = "https://australia.skal.org"
@@ -91,9 +92,12 @@ class SkalClient:
         fields: list,
         limit: int = 100,
         offset: int = 0,
-        order: str = "name ASC",
+        order: str = "name ASC, id ASC",
     ) -> list:
         """One search_read: the single read choke point, where WORLD_AS_OF binds.
+
+        Every ``order`` ends in the id: records that tie on the rest of it have no
+        fixed order between them, and one could fall between two pages.
 
         Odoo keeps ``create_date``/``write_date`` on every model (deliberately
         not fetched otherwise). Under a bound the domain gains
@@ -182,16 +186,18 @@ class SkalClient:
         """List Australian Skål clubs (all entities whose parent is the AU NC)."""
         domain = [["parent_id", "=", AU_NC_ID]]
         fields = ["id", "name", "city", "member_count"]
-        return self._search_read("entity", domain, fields, limit=50, order="name ASC")
+        return walk(lambda count, offset: self._search_read(
+            "entity", domain, fields, limit=count, offset=offset))
 
     # ------------------------------------------------------------------
     # Events
     # ------------------------------------------------------------------
 
-    def list_events(self, limit: int = 20) -> list:
+    def list_events(self, limit: int = 20, offset: int = 0) -> list:
         """List Skål events, most recent first."""
         fields = ["id", "name", "date_begin", "date_end", "location", "state"]
-        return self._search_read("event.event", [], fields, limit=limit, order="date_begin DESC")
+        return self._search_read("event.event", [], fields, limit=limit, offset=offset,
+                                 order="date_begin DESC, id DESC")
 
     # ------------------------------------------------------------------
     # Benefits

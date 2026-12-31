@@ -30,7 +30,7 @@ from crude_common.config import (
     site_timezone,
 )
 from crude_common.ldif import LdifSink, PersonMap
-from crude_common.output import emit_list, emit_record
+from crude_common.output import emit_list, emit_record, note_full_page
 
 app = typer.Typer(
     help="crude-deputy — Deputy rostering, timesheets, leave, employees.",
@@ -296,15 +296,20 @@ def me(output_json: bool = typer.Option(False, "--json", help="Print raw JSON.")
 # ----------------------------------------------------------------------
 
 
+def _fetch(client, obj, page, fetch_all, limit, flag="--limit", **query) -> list:
+    """The records a list verb shows: ``page`` of them, --limit, or with --all every one."""
+    wanted = page if limit is None else limit
+    items = client.paginate_query(obj, limit=None if fetch_all else wanted, **query)
+    note_full_page(len(items), page, fetch_all, limit, flag=flag)
+    return items
+
+
 def _curated_list(obj, search, sort, fetch_all, limit, columns, output_json, what,
-                  ldif: bool = False):
+                  page: int = 100, ldif: bool = False):
     config = read_config(find_config())
     client = _make_client(config)
     try:
-        if fetch_all:
-            items = client.paginate_query(obj, search=search, sort=sort)
-        else:
-            items = client.query_resource(obj, search=search, sort=sort, max_=limit)
+        items = _fetch(client, obj, page, fetch_all, limit, search=search, sort=sort)
     except Exception as e:
         typer.echo(f"Error fetching {what}: {e}", err=True)
         raise typer.Exit(1)
@@ -369,7 +374,7 @@ _HISTORY_HELP = ("Every change to the record: when, which field, old and new val
 
 @employee_app.command("list")
 def employee_list(
-    limit: int = typer.Option(50, "--limit", help="Maximum number of results."),
+    limit: Optional[int] = typer.Option(None, "--limit", help="Maximum number of results (default 50)."),
     fetch_all: bool = typer.Option(False, "--all", help="Fetch all pages."),
     output_json: bool = typer.Option(False, "--json", help="Print raw JSON."),
     ldif: bool = typer.Option(
@@ -379,7 +384,7 @@ def employee_list(
     _curated_list(
         "Employee", None, None, fetch_all, limit,
         ["Id", "DisplayName", "FirstName", "LastName", "Active"], output_json, "employees",
-        ldif=ldif,
+        page=50, ldif=ldif,
     )
 
 
@@ -408,7 +413,7 @@ def roster_list(
     to: Optional[str] = typer.Option(None, "--to", help="On or before this date (YYYY-MM-DD)."),
     area: Optional[int] = typer.Option(None, "--area", help="OperationalUnit Id to filter by."),
     employee: Optional[int] = typer.Option(None, "--employee", help="Employee Id to filter by."),
-    limit: int = typer.Option(100, "--limit", help="Maximum number of results."),
+    limit: Optional[int] = typer.Option(None, "--limit", help="Maximum number of results (default 100)."),
     fetch_all: bool = typer.Option(False, "--all", help="Fetch all pages."),
     output_json: bool = typer.Option(False, "--json", help="Print raw JSON."),
 ):
@@ -450,7 +455,7 @@ def roster_history(
 @area_app.command("list")
 def area_list(
     fetch_all: bool = typer.Option(False, "--all", help="Fetch all pages."),
-    limit: int = typer.Option(100, "--limit", help="Maximum number of results."),
+    limit: Optional[int] = typer.Option(None, "--limit", help="Maximum number of results (default 100)."),
     output_json: bool = typer.Option(False, "--json", help="Print raw JSON."),
 ):
     """List areas (operational units)."""
@@ -482,7 +487,7 @@ def timesheet_list(
     from_: Optional[str] = typer.Option(None, "--from", help="On or after this date (YYYY-MM-DD)."),
     to: Optional[str] = typer.Option(None, "--to", help="On or before this date (YYYY-MM-DD)."),
     employee: Optional[int] = typer.Option(None, "--employee", help="Employee Id to filter by."),
-    limit: int = typer.Option(100, "--limit", help="Maximum number of results."),
+    limit: Optional[int] = typer.Option(None, "--limit", help="Maximum number of results (default 100)."),
     fetch_all: bool = typer.Option(False, "--all", help="Fetch all pages."),
     output_json: bool = typer.Option(False, "--json", help="Print raw JSON."),
 ):
@@ -522,7 +527,7 @@ def timesheet_history(
 @leave_app.command("list")
 def leave_list(
     employee: Optional[int] = typer.Option(None, "--employee", help="Employee Id to filter by."),
-    limit: int = typer.Option(100, "--limit", help="Maximum number of results."),
+    limit: Optional[int] = typer.Option(None, "--limit", help="Maximum number of results (default 100)."),
     fetch_all: bool = typer.Option(False, "--all", help="Fetch all pages."),
     output_json: bool = typer.Option(False, "--json", help="Print raw JSON."),
 ):
@@ -560,8 +565,8 @@ def leave_history(
 @resource_app.command("list")
 def resource_list(
     obj: str = typer.Argument(..., help="Deputy object name, e.g. Employee, Roster, Memo."),
-    limit: int = typer.Option(50, "--limit", help="Maximum number of results."),
-    start: int = typer.Option(0, "--start", help="Records to skip."),
+    limit: Optional[int] = typer.Option(None, "--limit", help="Maximum number of results (default 50)."),
+    start: int = typer.Option(0, "--start", help="Records to skip (ignored with --all)."),
     fetch_all: bool = typer.Option(False, "--all", help="Fetch all pages."),
     output_json: bool = typer.Option(False, "--json", help="Print raw JSON."),
 ):
@@ -570,10 +575,7 @@ def resource_list(
     try:
         # Through QUERY with no clauses: Deputy's plain GET list ignores start
         # and max, so it can neither limit nor page.
-        if fetch_all:
-            items = client.paginate_query(obj)
-        else:
-            items = client.query_resource(obj, start=start, max_=limit)
+        items = _fetch(client, obj, 50, fetch_all, limit, start=0 if fetch_all else start)
     except Exception as e:
         typer.echo(f"Error listing {obj}: {e}", err=True)
         raise typer.Exit(1)
@@ -618,8 +620,8 @@ def resource_query(
     json_query: Optional[str] = typer.Option(
         None, "--json-query", help="Full Deputy QUERY body; overrides --where/--sort/--join."
     ),
-    start: int = typer.Option(0, "--start", help="Records to skip."),
-    max_: int = typer.Option(500, "--max", help="Maximum records per page."),
+    start: int = typer.Option(0, "--start", help="Records to skip (ignored with --all)."),
+    max_: Optional[int] = typer.Option(None, "--max", help="Maximum number of results (default 500)."),
     fetch_all: bool = typer.Option(False, "--all", help="Fetch all pages."),
     output_json: bool = typer.Option(False, "--json", help="Print raw JSON."),
 ):
@@ -639,12 +641,8 @@ def resource_query(
         sort_block = _parse_sort(sort)
         join_list = join or None
     try:
-        if fetch_all:
-            items = client.paginate_query(obj, search=search, sort=sort_block, join=join_list)
-        else:
-            items = client.query_resource(
-                obj, search=search, sort=sort_block, join=join_list, start=start, max_=max_
-            )
+        items = _fetch(client, obj, 500, fetch_all, max_, flag="--max", search=search,
+                       sort=sort_block, join=join_list, start=0 if fetch_all else start)
     except Exception as e:
         typer.echo(f"Error querying {obj}: {e}", err=True)
         raise typer.Exit(1)

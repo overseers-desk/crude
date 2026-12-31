@@ -16,8 +16,9 @@ import time
 
 from crude_common import asof
 from crude_common.httpapi import HttpSession
+from crude_common.output import note_cut
 
-# Default page_num/page_size page; the list commands hint when a full page returns.
+# Default page_num/page_size page.
 PAGE_SIZE = 100
 
 
@@ -145,8 +146,9 @@ class AirwallexSession(HttpSession):
                  headers=None):
         """Page a collection via page_num/page_size, stopping on ``has_more`` False.
 
-        `all_pages` walks every page; False fetches only the first. `limit` caps the
-        total records, paging as needed and then truncating. page_num is 0-based.
+        `all_pages` walks every page; False fetches only the first, and says on
+        stderr when the API has more. `limit` caps the total records, paging as
+        needed and then truncating. page_num is 0-based.
         `headers` are sent on every page request (e.g. the FX endpoints' x-api-version).
         """
         results = []
@@ -166,6 +168,7 @@ class AirwallexSession(HttpSession):
             if not has_more:
                 break
             if limit is None and not all_pages:
+                note_cut(len(results), certain=True)
                 break
             page += 1
         return results[:limit] if limit is not None else results

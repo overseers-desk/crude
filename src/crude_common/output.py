@@ -47,6 +47,30 @@ def emit_list(items: list, columns: list, what: str, output_json: bool,
     typer.echo(f"\n{len(items)} {what}(s) found.")
 
 
+def note_cut(shown: int, *, certain: bool = False, flag: str = "--limit") -> None:
+    """Say on stderr that a list stopped before its end.
+
+    The count under a table reads as a total, and --json carries no count, so a
+    list that stopped short has to say so itself. ``certain`` is for an API that
+    tells whether more records follow; ``flag`` is the list's own option for
+    asking for a number of them.
+    """
+    typer.echo(f"Stopped at {shown}; there {'are' if certain else 'may be'} more. "
+               f"Pass --all for all of them, or {flag} N.", err=True)
+
+
+def note_full_page(fetched: int, page: int, fetch_all: bool, limit, *,
+                   flag: str = "--limit") -> None:
+    """``note_cut`` where the API does not tell whether more records follow.
+
+    A call that named neither --all nor --limit, and came back with exactly the
+    records a page holds, may have left some behind. More than a page means an
+    endpoint that does not page and has answered with the whole list.
+    """
+    if not fetch_all and limit is None and fetched == page:
+        note_cut(fetched, flag=flag)
+
+
 def _emit_ldif(items: list, output_json: bool, sink) -> None:
     if output_json:
         raise typer.BadParameter("--json and LDIF output are mutually exclusive")

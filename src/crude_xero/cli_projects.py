@@ -68,7 +68,9 @@ def _register_project(app: typer.Typer) -> None:
 
     @project.command("list", help="List projects.")
     def _list(
-        page: Optional[int] = typer.Option(None, "--page", help="Page number (1-based)."),
+        fetch_all: bool = typer.Option(False, "--all", help="Fetch every page (default: the first page only)."),
+        limit: Optional[int] = typer.Option(None, "--limit", help="Fetch up to N records across pages (--all wins)."),
+        page: Optional[int] = typer.Option(None, "--page", help="Fetch this one page (1-based)."),
         page_size: Optional[int] = typer.Option(None, "--page-size", help="Records per page."),
         states: Optional[str] = typer.Option(None, "--states", help="Filter by state(s), e.g. INPROGRESS or CLOSED."),
         contact: Optional[str] = typer.Option(None, "--contact", help="Filter by contact id (GUID)."),
@@ -76,7 +78,8 @@ def _register_project(app: typer.Typer) -> None:
     ):
         try:
             items = _projects().list_projects(
-                page=page, page_size=page_size, states=states, contact_id=contact)
+                page=page, page_size=page_size, states=states, contact_id=contact,
+                all_pages=fetch_all, limit=None if fetch_all else limit)
         except typer.Exit:
             raise
         except Exception as e:
@@ -143,12 +146,16 @@ def _register_task(app: typer.Typer) -> None:
     @task.command("list", help="List a project's tasks.")
     def _list(
         project_id: str = typer.Option(..., "--project", help="Parent project id (GUID)."),
-        page: Optional[int] = typer.Option(None, "--page", help="Page number (1-based)."),
+        fetch_all: bool = typer.Option(False, "--all", help="Fetch every page (default: the first page only)."),
+        limit: Optional[int] = typer.Option(None, "--limit", help="Fetch up to N records across pages (--all wins)."),
+        page: Optional[int] = typer.Option(None, "--page", help="Fetch this one page (1-based)."),
         page_size: Optional[int] = typer.Option(None, "--page-size", help="Records per page."),
         output_json: bool = typer.Option(False, "--json", help="Print raw JSON instead of a table."),
     ):
         try:
-            items = _projects().list_tasks(project_id, page=page, page_size=page_size)
+            items = _projects().list_tasks(
+                project_id, page=page, page_size=page_size,
+                all_pages=fetch_all, limit=None if fetch_all else limit)
         except typer.Exit:
             raise
         except Exception as e:
@@ -225,12 +232,16 @@ def _register_time(app: typer.Typer) -> None:
     @time_entry.command("list", help="List a project's time entries.")
     def _list(
         project_id: str = typer.Option(..., "--project", help="Parent project id (GUID)."),
-        page: Optional[int] = typer.Option(None, "--page", help="Page number (1-based)."),
+        fetch_all: bool = typer.Option(False, "--all", help="Fetch every page (default: the first page only)."),
+        limit: Optional[int] = typer.Option(None, "--limit", help="Fetch up to N records across pages (--all wins)."),
+        page: Optional[int] = typer.Option(None, "--page", help="Fetch this one page (1-based)."),
         page_size: Optional[int] = typer.Option(None, "--page-size", help="Records per page."),
         output_json: bool = typer.Option(False, "--json", help="Print raw JSON instead of a table."),
     ):
         try:
-            items = _projects().list_time(project_id, page=page, page_size=page_size)
+            items = _projects().list_time(
+                project_id, page=page, page_size=page_size,
+                all_pages=fetch_all, limit=None if fetch_all else limit)
         except typer.Exit:
             raise
         except Exception as e:
@@ -306,10 +317,16 @@ def _register_project_user(app: typer.Typer) -> None:
 
     @project_user.command("list", help="List the project users.")
     def _list(
+        fetch_all: bool = typer.Option(False, "--all", help="Fetch every page (default: the first page only)."),
+        limit: Optional[int] = typer.Option(None, "--limit", help="Fetch up to N records across pages (--all wins)."),
+        page: Optional[int] = typer.Option(None, "--page", help="Fetch this one page (1-based)."),
+        page_size: Optional[int] = typer.Option(None, "--page-size", help="Records per page."),
         output_json: bool = typer.Option(False, "--json", help="Print raw JSON instead of a table."),
     ):
         try:
-            items = _projects().list_project_users()
+            items = _projects().list_project_users(
+                page=page, page_size=page_size,
+                all_pages=fetch_all, limit=None if fetch_all else limit)
         except typer.Exit:
             raise
         except Exception as e:

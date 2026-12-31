@@ -31,6 +31,7 @@ from urllib.parse import unquote
 
 from crude_common import asof
 from crude_common.config import account
+from crude_common.paging import walk
 from crude_common.statestore import atomic_write, state_path
 
 HOST, PORT, WS_PATH = "app.sonas.events", 443, "/websocket"
@@ -48,6 +49,9 @@ EPOCH_2100_MS = 4102444800000
 RATE_LIMIT_RETRIES = 5
 RATE_LIMIT_WAIT_CAP = 60.0
 RATE_LIMIT_WAIT_UNNAMED = 10.0
+
+# tabular_getInfo answers with at most this many ids, however many are asked for.
+TABULAR_PAGE = 100
 
 # Sonas trusts one location per device fingerprint (Meteor's fpIds), and a login
 # under a fingerprint it trusts elsewhere is refused and left pending, which then
@@ -455,17 +459,36 @@ class SonasClient:
     def read_tabular(self, table: str, *, data_pub: str, selector: dict = None,
                      sort: list = None, skip: int = 0, limit: int = 50,
                      search: str = "", proj: dict = None, collection: str = None):
-        """aldeed:tabular two-step (docs/sonas.md §5): ``tabular_getInfo``
-        publishes ids and counts into ``tabular_records``; the table's data pub
-        delivers the documents. Data-pub signatures vary per table, so the known
-        arg orders are tried until documents arrive. Returns ``(rows, info)``
-        with ``info = {recordsTotal, recordsFiltered}``.
+        """The rows of an aldeed:tabular table (docs/sonas.md §5), the first
+        ``limit`` of them or, with None, every one. Returns ``(rows, info)`` with
+        ``info = {recordsTotal, recordsFiltered}``.
+        """
+        info = {"recordsTotal": None, "recordsFiltered": None}
+
+        def fetch(count, offset):
+            found = info["recordsFiltered"]
+            if found is not None and offset >= found:
+                return []
+            page, counts = self._tabular_page(
+                table, data_pub, selector or {}, sort or [], offset, count, search,
+                proj or {}, collection)
+            info.update(counts)
+            return page
+
+        return walk(fetch, TABULAR_PAGE, offset=skip, limit=limit, id_key="_id"), info
+
+    def _tabular_page(self, table, data_pub, selector, sort, skip, limit, search,
+                      proj, collection):
+        """One page of the two-step: ``tabular_getInfo`` publishes ids and counts
+        into ``tabular_records``, and the table's data pub delivers the documents.
+        Data-pub signatures vary per table, so the known arg orders are tried
+        until documents arrive.
         """
         self._ensure()
         store = self.conn["store"]
         store.pop("tabular_records", None)
         sid = ddp_sub(self.conn, "tabular_getInfo",
-                      [table, selector or {}, sort or [], skip, limit, search])
+                      [table, selector, sort, skip, limit, search])
         _drain(self.conn, 1)
         rec = next(iter(store.get("tabular_records", {}).values()), {})
         ids = rec.get("ids") or []
@@ -473,9 +496,7 @@ class SonasClient:
                 "recordsFiltered": rec.get("recordsFiltered")}
         rows = []
         if ids:
-            proj_obj = proj or {}
-            for params in ([table, ids, proj_obj], [ids, proj_obj],
-                           [table, ids], [ids]):
+            for params in ([table, ids, proj], [ids, proj], [table, ids], [ids]):
                 try:
                     rows = self.read_pub(data_pub, params, collection=collection)
                 except RuntimeError:
@@ -532,11 +553,12 @@ class SonasClient:
         ids: list = []
         seen: set = set()
         records_filtered = None
-        # The server caps a page at 100 ids regardless of the requested size,
-        # so advance ``skip`` by the batch actually returned and stop only when
-        # the records are exhausted or ``recordsFiltered`` is reached. Breaking
-        # on "batch smaller than requested" would stop one page early whenever
-        # the true total exceeds the server cap.
+        # The server caps a page at TABULAR_PAGE ids regardless of the requested
+        # size, so advance ``skip`` by the batch actually returned and stop only
+        # when ``recordsFiltered`` is reached or a batch brings no new id: past the
+        # end, or from a server that ignored ``skip`` and would repeat itself for
+        # ever. Breaking on "batch smaller than requested" would stop one page
+        # early whenever the true total exceeds the server cap.
         skip = 0
         while True:
             store.pop("tabular_records", None)
@@ -549,12 +571,11 @@ class SonasClient:
             total = rec.get("recordsFiltered")
             if total is not None:
                 records_filtered = total
-            if not batch:
+            fresh = [i for i in batch if i not in seen]
+            if not fresh:
                 break
-            for i in batch:
-                if i not in seen:
-                    seen.add(i)
-                    ids.append(i)
+            seen.update(fresh)
+            ids.extend(fresh)
             skip += len(batch)
             if total is not None and len(ids) >= total:
                 break

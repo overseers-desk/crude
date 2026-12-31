@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from crude_common import asof
 from crude_common.httpapi import HttpSession
+from crude_common.paging import walk
 
 PAGE_MAX = 500  # Deputy's default and hard cap of records per page.
 
@@ -141,15 +142,11 @@ class DeputyClient(HttpSession):
         search: dict = None,
         sort: dict = None,
         join: list = None,
-        page: int = PAGE_MAX,
+        start: int = 0,
+        limit: int = None,
     ) -> list:
-        results, start = [], 0
-        while True:
-            rows = self.query_resource(
-                obj, search=search, sort=sort, join=join, start=start, max_=page
-            )
-            results.extend(rows)
-            if len(rows) < page:
-                break
-            start += len(rows)
-        return results
+        """Every record a query matches from ``start`` on, or ``limit`` of them."""
+        return walk(
+            lambda count, offset: self.query_resource(
+                obj, search=search, sort=sort, join=join, start=offset, max_=count),
+            PAGE_MAX, offset=start, limit=limit, id_key="Id", short_page_ends=True)

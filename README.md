@@ -99,7 +99,7 @@ crude-atdw listing list --scope all --city "Gold Coast"
 crude-atdw listing list --scope all --name "beach"
 ```
 
-With no filters, `listing list` returns your organisation's own listings. Any filter flag (`--type`, `--city`, `--state`, `--status`, `--name`), or `--scope all`, switches to the all-visible search across every listing. `--limit`, `--offset`, and `--json` apply throughout.
+With no filters, `listing list` returns your organisation's own listings. Any filter flag (`--type`, `--city`, `--state`, `--status`, `--name`), or `--scope all`, switches to the all-visible search across every listing. `--limit`, `--offset`, `--all`, and `--json` apply throughout.
 
 ### Show a single listing
 
@@ -177,6 +177,10 @@ crude-atdw listing list --json
 crude-skal member get 184914 --json
 crude-rezdy booking list --json
 ```
+
+### Long lists
+
+On every site, a plain `list` that stops short of the last record says so on stderr (`Stopped at 20; there may be more. ...`), with `--json` as with the table, so the count it prints is not taken for a total. `--all` fetches every record, however many pages that takes, and `--limit N` that many.
 
 ## Airwallex usage (`crude-airwallex`)
 

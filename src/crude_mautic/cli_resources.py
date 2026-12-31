@@ -27,11 +27,15 @@ import typer
 from crude_common import asof
 from crude_common.config import s, site_timezone
 from crude_common.localtime import format_local, localize
-from crude_common.output import emit_list, emit_record
-from crude_mautic.client import MauticError, rows, unescape_results
+from crude_common.output import emit_list, emit_record, note_full_page
+from crude_mautic.client import MauticError, unescape_results
+
+# Records a plain list fetches.
+LIST_LIMIT = 25
 
 _JSON = typer.Option(False, "--json", help="Print the raw JSON of the result.")
-_LIMIT = typer.Option(25, "--limit", help="Maximum records to fetch.")
+_LIMIT = typer.Option(None, "--limit", help=f"Maximum records to fetch (default {LIST_LIMIT}).")
+_ALL = typer.Option(False, "--all", help="Fetch every record (ignores --limit).")
 
 
 def _when(field: str):
@@ -81,6 +85,14 @@ def _fail(what: str, e: Exception):
     raise typer.Exit(1)
 
 
+def _fetch(sess, path: str, entity: str, fetch_all: bool, limit: Optional[int], **how) -> list:
+    """The records a list verb shows: LIST_LIMIT of them, --limit, or with --all every one."""
+    wanted = LIST_LIMIT if limit is None else limit
+    items = sess.fetch(path, entity, limit=None if fetch_all else wanted, **how)
+    note_full_page(len(items), LIST_LIMIT, fetch_all, limit)
+    return items
+
+
 form = typer.Typer(help="Mautic forms and their submissions.")
 contact = typer.Typer(help="Mautic contacts.")
 segment = typer.Typer(help="Mautic segments (contact lists).")
@@ -93,11 +105,12 @@ email = typer.Typer(help="Mautic emails and their send counts.")
 # --------------------------------------------------------------------------
 
 @form.command("list", help="List the instance's forms.")
-def form_list(limit: int = _LIMIT, output_json: bool = _JSON):
+def form_list(limit: Optional[int] = _LIMIT, fetch_all: bool = _ALL,
+              output_json: bool = _JSON):
     sess = _session()
     try:
-        items = sess.fetch("/forms", "forms", limit=limit, created="dateAdded",
-                           modified="dateModified", what="form")
+        items = _fetch(sess, "/forms", "forms", fetch_all, limit, created="dateAdded",
+                       modified="dateModified", what="form")
     except MauticError as e:
         _fail("forms", e)
     emit_list(items, _FORM_COLS, "form", output_json)
@@ -200,7 +213,7 @@ def _resolve_form(sess, form_ref: str) -> dict:
     """The form record for a numeric id, or for an alias matched against the list."""
     if form_ref.isdigit():
         return sess.one(f"/forms/{form_ref}", "form")
-    listed = rows(sess.get("/forms", params={"limit": 200}), "forms")
+    listed = list(sess.iter_rows("/forms", "forms"))
     for item in listed:
         if item.get("alias") == form_ref:
             return item
@@ -235,7 +248,8 @@ _CONTACT_COLS = [
 def contact_list(
     search: Optional[str] = typer.Option(
         None, "--search", help="Mautic search string, e.g. an email or `segment:alias`."),
-    limit: int = _LIMIT,
+    limit: Optional[int] = _LIMIT,
+    fetch_all: bool = _ALL,
     output_json: bool = _JSON,
 ):
     sess = _session()
@@ -243,9 +257,8 @@ def contact_list(
     params["orderBy"] = "date_added"
     params["orderByDir"] = "DESC"
     try:
-        items = sess.fetch("/contacts", "contacts", params=params, limit=limit,
-                           created="dateAdded", modified="dateModified",
-                           what="contact")
+        items = _fetch(sess, "/contacts", "contacts", fetch_all, limit, params=params,
+                       created="dateAdded", modified="dateModified", what="contact")
     except MauticError as e:
         _fail("contacts", e)
     emit_list(items, _CONTACT_COLS, "contact", output_json)
@@ -280,11 +293,12 @@ def contact_get(
 # --------------------------------------------------------------------------
 
 @segment.command("list", help="List segments (contact lists).")
-def segment_list(limit: int = _LIMIT, output_json: bool = _JSON):
+def segment_list(limit: Optional[int] = _LIMIT, fetch_all: bool = _ALL,
+                 output_json: bool = _JSON):
     sess = _session()
     try:
-        items = sess.fetch("/segments", "segments", limit=limit, created="dateAdded",
-                           modified="dateModified", what="segment")
+        items = _fetch(sess, "/segments", "segments", fetch_all, limit, created="dateAdded",
+                       modified="dateModified", what="segment")
     except MauticError as e:
         _fail("segments", e)
     emit_list(items, _SEGMENT_COLS, "segment", output_json)
@@ -304,11 +318,12 @@ def segment_get(
 
 
 @campaign.command("list", help="List campaigns.")
-def campaign_list(limit: int = _LIMIT, output_json: bool = _JSON):
+def campaign_list(limit: Optional[int] = _LIMIT, fetch_all: bool = _ALL,
+                  output_json: bool = _JSON):
     sess = _session()
     try:
-        items = sess.fetch("/campaigns", "campaigns", limit=limit, created="dateAdded",
-                           modified="dateModified", what="campaign")
+        items = _fetch(sess, "/campaigns", "campaigns", fetch_all, limit, created="dateAdded",
+                       modified="dateModified", what="campaign")
     except MauticError as e:
         _fail("campaigns", e)
     emit_list(items, _CAMPAIGN_COLS, "campaign", output_json)
@@ -328,11 +343,12 @@ def campaign_get(
 
 
 @email.command("list", help="List emails with their sent and read counts.")
-def email_list(limit: int = _LIMIT, output_json: bool = _JSON):
+def email_list(limit: Optional[int] = _LIMIT, fetch_all: bool = _ALL,
+               output_json: bool = _JSON):
     sess = _session()
     try:
-        items = sess.fetch("/emails", "emails", limit=limit, created="dateAdded",
-                           modified="dateModified", what="email")
+        items = _fetch(sess, "/emails", "emails", fetch_all, limit, created="dateAdded",
+                       modified="dateModified", what="email")
     except MauticError as e:
         _fail("emails", e)
     # The send and read counts are running totals with no as-of form: an email

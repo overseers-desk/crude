@@ -46,15 +46,10 @@ class BankFeedsAPI:
             return data
         return []
 
-    def _list(self, path, *, page=None, page_size=None):
-        """GET a BankFeeds collection (one page) and return its ``items``.
-
-        BankFeeds pages via its own ``page``/``pageSize`` query params; pass them
-        through, dropping the unset ones.
-        """
-        params = {"page": page, "pageSize": page_size}
-        params = {k: v for k, v in params.items() if v is not None}
-        items = self._items(self.session._get(BASE, path, params=params or None))
+    def _list(self, path, *, page=None, page_size=None, all_pages=False, limit=None):
+        """The ``items`` of a BankFeeds collection; paging is `XeroSession.list_items`'s."""
+        items = self.session.list_items(BASE, path, self._items, page=page,
+                                        page_size=page_size, limit=limit, all_pages=all_pages)
         # BankFeeds records expose no audit stamps: current-state under the bound.
         return asof.current_state(items, path)
 
@@ -62,8 +57,9 @@ class BankFeedsAPI:
     # Feed connections (link an FI account to a Xero bank account)
     # ------------------------------------------------------------------
 
-    def list_feed_connections(self, page=None, page_size=None):
-        return self._list("FeedConnections", page=page, page_size=page_size)
+    def list_feed_connections(self, page=None, page_size=None, all_pages=False, limit=None):
+        return self._list("FeedConnections", page=page, page_size=page_size,
+                          all_pages=all_pages, limit=limit)
 
     def get_feed_connection(self, feed_connection_id):
         return self.session._get(BASE, f"FeedConnections/{feed_connection_id}")
@@ -86,8 +82,9 @@ class BankFeedsAPI:
     # Statements (transactions pushed onto a feed)
     # ------------------------------------------------------------------
 
-    def list_statements(self, page=None, page_size=None):
-        return self._list("Statements", page=page, page_size=page_size)
+    def list_statements(self, page=None, page_size=None, all_pages=False, limit=None):
+        return self._list("Statements", page=page, page_size=page_size,
+                          all_pages=all_pages, limit=limit)
 
     def get_statement(self, statement_id):
         return self.session._get(BASE, f"Statements/{statement_id}")

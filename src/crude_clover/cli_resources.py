@@ -21,7 +21,7 @@ from rich.console import Console
 from rich.table import Table
 
 from crude_common import asof
-from crude_common.output import emit_list, emit_record
+from crude_common.output import emit_list, emit_record, note_full_page
 from crude_common.writeio import do_write, read_data
 from crude_common.config import (
     account,
@@ -33,7 +33,7 @@ from crude_common.config import (
     s,
 )
 from crude_common.ldif import LdifSink
-from crude_clover.client import CloverError
+from crude_clover.client import PAGE, CloverError
 from crude_clover.resources import REGISTRY, ms_local
 
 console = Console()
@@ -133,6 +133,7 @@ def _resource(spec) -> typer.Typer:
         except CloverError as e:
             typer.echo(f"Error fetching {name}: {e}", err=True)
             raise typer.Exit(1)
+        note_full_page(len(items), PAGE, all_, limit)
         # Payments/refunds/credits/cash-events carry createdTime and are
         # post-filtered exactly; the catalog and registry are mutable
         # current-state with no usable audit filter, served flagged.
@@ -161,7 +162,7 @@ def _resource(spec) -> typer.Typer:
             filter_: Optional[List[str]] = typer.Option(
                 None, "--filter", help="Clover filter, e.g. name=Coffee (repeatable)."),
             expand: Optional[str] = typer.Option(spec.expand, "--expand", help="Expand related objects."),
-            limit: int = typer.Option(100, "--limit", help="Maximum rows (one page) unless --all."),
+            limit: Optional[int] = typer.Option(None, "--limit", help=f"Maximum rows (default {PAGE}) unless --all."),
             all_: bool = typer.Option(False, "--all", help="Fetch every page (to the 10000 cap)."),
             output_json: bool = _JSON,
             ldif: bool = _LDIF,
@@ -182,7 +183,7 @@ def _resource(spec) -> typer.Typer:
             filter_: Optional[List[str]] = typer.Option(
                 None, "--filter", help="Clover filter, e.g. name=Coffee (repeatable)."),
             expand: Optional[str] = typer.Option(spec.expand, "--expand", help="Expand related objects."),
-            limit: int = typer.Option(100, "--limit", help="Maximum rows (one page) unless --all."),
+            limit: Optional[int] = typer.Option(None, "--limit", help=f"Maximum rows (default {PAGE}) unless --all."),
             all_: bool = typer.Option(False, "--all", help="Fetch every page (to the 10000 cap)."),
             output_json: bool = _JSON,
         ):
@@ -251,7 +252,7 @@ def _g_list(
     segment: str = typer.Argument(..., help="API path segment, e.g. items, tax_rates."),
     filter_: Optional[List[str]] = typer.Option(None, "--filter", help="Clover filter (repeatable)."),
     expand: Optional[str] = typer.Option(None, "--expand", help="Expand related objects."),
-    limit: int = typer.Option(100, "--limit"),
+    limit: Optional[int] = typer.Option(None, "--limit", help=f"Maximum rows (default {PAGE}) unless --all."),
     all_: bool = typer.Option(False, "--all", help="Fetch every page."),
     output_json: bool = _JSON,
 ):
@@ -261,6 +262,7 @@ def _g_list(
     except CloverError as e:
         typer.echo(f"Error fetching {segment}: {e}", err=True)
         raise typer.Exit(1)
+    note_full_page(len(items), PAGE, all_, limit)
     # An unregistered segment's shape is unknown: post-filter on createdTime
     # when the rows carry it, else serve current-state-flagged.
     if items and all(isinstance(r, dict) and "createdTime" in r for r in items):

@@ -84,8 +84,8 @@ def test_product_list_all_walks_every_page(api):
 
 def test_product_list_without_all_still_reads_one_page_of_twenty(api):
     api.products = products(250)
-    got = run("product", "list", "--json")
-    assert len(got) == 20
+    result = runner.invoke(cli.app, ["product", "list"])
+    assert "20 product(s) found." in result.output and "Stopped at 20" in result.output
     assert len(api.calls) == 1
 
 

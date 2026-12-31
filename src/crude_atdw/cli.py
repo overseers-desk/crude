@@ -20,6 +20,7 @@ from crude_common.config import (
 )
 from crude_common.localtime import format_local
 from crude_common.output import emit_list
+from crude_common.paging import read_list
 from crude_common.statestore import write_or_exit
 
 app = typer.Typer(
@@ -32,6 +33,9 @@ app.add_typer(listing_app, name="listing")
 console = Console()
 
 register_claude_command(app)
+
+# What a plain `listing list` asks for.
+LIST_LIMIT = 20
 
 
 def _get_token(config: dict) -> str:
@@ -109,8 +113,9 @@ def list_(
     state: Optional[str] = typer.Option(None, "--state", help="Filter by state."),
     status: Optional[str] = typer.Option(None, "--status", help="Filter by status (default excludes INACTIVE)."),
     name: Optional[str] = typer.Option(None, "--name", help="Filter by name (regex/like match)."),
-    limit: int = typer.Option(20, "--limit", help="Maximum number of results to return."),
+    limit: Optional[int] = typer.Option(None, "--limit", help=f"Maximum number of results to return (default {LIST_LIMIT})."),
     offset: int = typer.Option(0, "--offset", help="Number of results to skip."),
+    fetch_all: bool = typer.Option(False, "--all", help="Fetch every page (ignores --limit and --offset)."),
     output_json: bool = typer.Option(False, "--json", help="Print raw JSON instead of a table."),
 ):
     """List listings.
@@ -139,9 +144,13 @@ def list_(
                 where_clauses.append({"status": status})
             else:
                 where_clauses.append({"status": {"neq": "INACTIVE"}})
-            items = client.search_listings(where_clauses, limit=limit, skip=offset)
+
+            def fetch(count, skip):
+                return client.search_listings(where_clauses, limit=count, skip=skip)
         else:
-            items = client.list_listings(limit=limit, skip=offset)
+            def fetch(count, skip):
+                return client.list_listings(limit=count, skip=skip)
+        items = read_list(fetch, LIST_LIMIT, fetch_all=fetch_all, limit=limit, offset=offset)
     except Exception as e:
         typer.echo(f"Error fetching listings: {e}", err=True)
         raise typer.Exit(1)

@@ -26,6 +26,7 @@ from crude_common.config import (
     resolve_base_dn,
 )
 from crude_common.ldif import LdifSink, PersonMap
+from crude_common.output import note_full_page
 from crude_common.writeio import do_write, merge_update, read_data
 from crude_xero.accounting import REPORT_NAMES
 from crude_xero.client import PAGE_SIZE
@@ -82,11 +83,7 @@ def _a(label: str) -> str:
 
 def _list_hint(items: list, fetch_all: bool, limit: Optional[int]) -> None:
     """Warn (stderr) when a bare list came back a full page, so more likely exist."""
-    if not fetch_all and limit is None and len(items) == PAGE_SIZE:
-        typer.echo(
-            f"Showing the first {PAGE_SIZE}; pass --all for all, or --limit N for more.",
-            err=True,
-        )
+    note_full_page(len(items), PAGE_SIZE, fetch_all, limit)
 
 
 def _emit_bytes(content: bytes, out: Optional[str], what: str) -> None:
