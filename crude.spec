@@ -14,6 +14,7 @@ BuildRequires:  python3-wheel
 
 Requires:       python3 >= 3.9
 Requires:       python3-typer >= 0.9
+Requires:       python3-rich >= 10.11
 Requires:       python3-requests >= 2.31
 Requires:       python3-tomli-w >= 1.0
 
@@ -131,6 +132,10 @@ done
   ProjectsUsers.
 - crude-mautic: a form is found by its alias however many forms there are.
   crude-deputy: a --limit above 500 is honoured.
+- The packages ask for python3-rich, which every site program needs. On a
+  system without it, such as a fresh Ubuntu 24.04, none of them started.
+- Help pages keep words that a recent Typer left out, and crude-sonas event
+  create-enquiry --help no longer ends in a traceback.
 
 * Sat Nov 21 2026 Rivermill Webmaster <pt7535886@gmail.com> - 1.8.1-1
 - crude-sonas: each install presents its own device fingerprint to Sonas,

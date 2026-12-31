@@ -30,6 +30,10 @@ crude (1.9.0) unstable; urgency=medium
     ProjectsUsers.
   * crude-mautic: a form is found by its alias however many forms there are.
     crude-deputy: a --limit above 500 is honoured.
+  * The packages ask for python3-rich, which every site program needs. On a
+    system without it, such as a fresh Ubuntu 24.04, none of them started.
+  * Help pages keep words that a recent Typer left out, and `crude-sonas event
+    create-enquiry --help` no longer ends in a traceback.
 
  -- Claude <noreply@anthropic.com>  Thu, 31 Dec 2026 03:45:00 +0000
 
