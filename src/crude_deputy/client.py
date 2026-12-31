@@ -145,9 +145,15 @@ class DeputyClient(HttpSession):
         page: int = PAGE_MAX,
         start: int = 0,
         limit: int = None,
+        on_page=None,
     ) -> list:
-        """Every record a query matches from ``start`` on, or ``limit`` of them."""
-        return walk(
-            lambda count, offset: self.query_resource(
-                obj, search=search, sort=sort, join=join, start=offset, max_=count),
-            page, offset=start, limit=limit, id_key="Id", short_page_ends=True)
+        """Every record a query matches from ``start`` on, or ``limit`` of them. Each page
+        goes to ``on_page`` as it comes."""
+        def fetch(count, offset):
+            records = self.query_resource(
+                obj, search=search, sort=sort, join=join, start=offset, max_=count)
+            if on_page:
+                on_page(records)
+            return records
+
+        return walk(fetch, page, offset=start, limit=limit, id_key="Id", short_page_ends=True)

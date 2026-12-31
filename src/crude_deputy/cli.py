@@ -306,23 +306,32 @@ def _fetch(client, obj, page, fetch_all, limit, flag="--limit", sort=None, start
            **query) -> list:
     """The records a list verb shows: ``page`` of them, --limit, or with --all every one.
 
-    Rosters of one day have no order between them, nor the same one on every page, and one
-    could fall between two pages. So what takes more than a page is read by id, all of it
-    where another order says which come first, and put in that order here.
+    Records that tie in an order, as the rosters of one day do, need not come in the same
+    order on every page, and one could fall between two. So several pages are read by id
+    where no order is asked for, and for --all, which are then put in order here. For a
+    --limit in some order that would be to read everything, so it is left to Deputy, and a
+    tie across the edge of a page is said.
     """
     whole = every_record(fetch_all, limit, flag)
     wanted = None if whole else page if limit is None else limit
-    if wanted is not None and wanted <= PAGE_MAX:
-        items = client.paginate_query(obj, limit=wanted, sort=sort, start=start, **query)
-    elif not sort:
-        items = client.paginate_query(obj, limit=wanted, sort=BY_ID, start=start, **query)
-    else:
+    pages = []
+    if whole and sort:
         items = client.paginate_query(obj, sort=BY_ID, **query)
         if not items or all(any(field in record for record in items) for field in sort):
-            items = _in_order(items, sort)[start:None if whole else start + wanted]
+            items = _in_order(items, sort)
         else:
             # Not a field that the records carry: for Deputy to sort by, or to refuse.
-            items = client.paginate_query(obj, limit=wanted, sort=sort, start=start, **query)
+            items = client.paginate_query(obj, sort=sort, **query)
+    else:
+        one_page = not whole and wanted <= PAGE_MAX
+        items = client.paginate_query(
+            obj, limit=wanted, sort=sort if sort or one_page else BY_ID, start=start,
+            on_page=pages.append, **query)
+    if sort and any(before and after and all(
+            before[-1].get(field) == after[0].get(field) for field in sort)
+            for before, after in zip(pages, pages[1:])):
+        typer.echo(f"Note: records with the same {' and '.join(sort)} lie across two pages, and "
+                   "Deputy can leave some of them out there. Pass --all for every record.", err=True)
     note_full_page(len(items), page, fetch_all, limit, flag=flag)
     return items
 

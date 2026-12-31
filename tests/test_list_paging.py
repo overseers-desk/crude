@@ -1018,14 +1018,29 @@ def _shuffling_deputy(monkeypatch, rows):
 
 
 @pytest.mark.parametrize("argv, first, count", [
-    ("roster list --all", 0, 1500), ("roster list --limit 1200", 0, 1200),
-    ("employee list --limit 1200", 0, 1200), ("resource query Roster --sort Date:asc --all", 0, 1500),
-    ("resource query Roster --sort Date:asc --max 700 --start 100", 100, 700),
+    ("roster list --all", 0, 1500), ("resource query Roster --sort Date:asc --all", 0, 1500),
+    ("employee list --limit 1200", 0, 1200), ("resource list Memo --limit 700 --start 100", 100, 700),
 ])
 def test_deputy_records_that_tie_are_not_lost_between_pages(monkeypatch, capsys, argv, first, count):
     app, _asked = _shuffling_deputy(monkeypatch, [
         {"Id": i, "Date": f"2026-05-{1 + i // 200:02d}"} for i in range(1500)])
     assert [r["Id"] for r in _json(capsys, app, *argv.split())] == list(range(first, first + count))
+
+
+@pytest.mark.parametrize("a_day, noted", [(200, True), (250, False)])
+def test_a_deputy_limit_in_an_order_with_ties_says_where_some_may_be_missing(
+        monkeypatch, capsys, a_day, noted):
+    """Deputy's page is 500, so 200 a day lie across its edge and 250 a day do not. The
+    list is not read whole to put it in order: a log can be very long."""
+    app, asked = _shuffling_deputy(monkeypatch, [
+        {"Id": i, "Date": f"2026-05-{1 + i // a_day:02d}"} for i in range(5000)])
+    for argv in ("roster list --limit 1000", "resource query Roster --sort Date:asc --max 1000"):
+        asked.clear()
+        app([*argv.split(), "--json"], standalone_mode=False)
+        out, err = capsys.readouterr()
+        dates = [r["Date"] for r in json.loads(out)]
+        assert len(dates) == 1000 and dates == sorted(dates) and len(asked) <= 3
+        assert ("same Date lie across two pages" in err) is noted
 
 
 def test_deputy_puts_a_list_of_one_page_in_order_itself(monkeypatch, capsys):
