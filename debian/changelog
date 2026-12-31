@@ -10,7 +10,8 @@ crude (1.9.0) unstable; urgency=medium
     stopped, and the mark it saved for the next sync lay beyond the orders it
     had not written.
   * crude-sonas: `event leads` counts every lead of a source. It counted only
-    those booked or cancelled, which leaves out every open enquiry.
+    those booked or cancelled, which leaves out every open enquiry. With --list
+    or --json it reads the leads a page at a time, not one by one.
   * crude-sonas: the catalog lists ask for their records as Sonas's web app
     does. They had come back empty since July 2026 (suppliers, services, drinks
     packages, packages, templates, venues, users, categories). A list carries
@@ -19,7 +20,8 @@ crude (1.9.0) unstable; urgency=medium
     Untested against Sonas.
   * crude-sonas: each connection declares the version of Sonas's web app that
     Sonas is serving, as the web app does. Sonas had come to refuse every
-    write without it (`<method>.outdatedClient`). Untested against Sonas.
+    write without it (`<method>.outdatedClient`). Sonas takes the declaration;
+    no write has been tried with it yet.
   * crude-sonas: new verb `event set-source <eventId> --source <name|id>`, the
     lead source `event leads` counts by. `activity list --json` says
     `verified` true or false on each entry. A call refused for coming too fast

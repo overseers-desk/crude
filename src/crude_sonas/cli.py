@@ -420,7 +420,7 @@ def _catalog_list(read, columns: List[Tuple[str, str]], output_json: bool, what:
         raise typer.Exit(1)
     finally:
         client.close()
-    listed = len(rows) + info["missing"]
+    listed = len(rows) + len(info["missing"])
     if info["missing"]:
         typer.echo(f"Warning: Sonas listed {listed} {what}(s) and delivered {len(rows)}: "
                    f"{info['why_missing']} (docs/sonas.md §6.4).", err=True)
@@ -721,10 +721,16 @@ def event_leads(
             date_range["$lt"] = to_ejson_date_end(to, _zone())
         if date_range:
             selector["enquiryData.date"] = date_range
-        ids = client.event_ids_matching(selector)
         leads = []
         if show_list or output_json:
-            leads = [_lead_row(client, event_id) for event_id in ids]
+            events, missing = client.events_matching(selector)
+            if missing:
+                typer.echo(f"Sonas left {len(missing)} of the lead(s) out of its list; reading "
+                           "them one at a time, some 3 seconds each.", err=True)
+            leads = [_lead_row(ev) for ev in events + [_read_event(client, i) for i in missing]]
+            count = len(leads)
+        else:
+            count = len(client.event_ids_matching(selector))
     except typer.Exit:
         raise
     except Exception as e:
@@ -735,7 +741,7 @@ def event_leads(
     if output_json:
         typer.echo(json.dumps(
             {"source": source, "source_id": source_id, "from": from_, "to": to,
-             "count": len(ids), "leads": leads}, indent=2))
+             "count": count, "leads": leads}, indent=2))
         return
     if show_list:
         _emit(leads, output_json=False, columns=[
@@ -743,29 +749,29 @@ def event_leads(
             ("Status", "status"), ("Couple", "couple"),
         ], what="lead")
     else:
-        typer.echo(f"{len(ids)} lead(s) from {source}"
+        typer.echo(f"{count} lead(s) from {source}"
                    + (f" enquired {from_ or '…'}–{to or '…'}" if (from_ or to) else "")
                    + ".")
 
 
-def _lead_row(client, event_id: str) -> dict:
-    """One lead's display row: identity and the enquiry vs wedding dates. The
-    event doc (status, wedding date, couple) comes from eventBasicInfo, the
-    per-event read ``_require_event`` uses; the enquiry date is taken from its
-    ``enquiryData``, falling back to the ``enquiryData`` pub when that field is
-    not projected."""
+def _read_event(client, event_id: str) -> dict:
+    """An event's document from eventBasicInfo, the per-event read ``_require_event``
+    uses, with the enquiry's data from the ``enquiryData`` pub where it has no date."""
     basic = client.read_pub("eventBasicInfo", [event_id])
-    ev = next((d for d in basic if d.get("_collection") == "events"), {})
-    enq_date = (ev.get("enquiryData") or {}).get("date")
-    if enq_date is None:
+    ev = next((d for d in basic if d.get("_collection") == "events"), {"_id": event_id})
+    if (ev.get("enquiryData") or {}).get("date") is None:
         for d in client.read_pub("enquiryData", [event_id]):
-            cand = (d.get("enquiryData") or {}).get("date") if isinstance(d, dict) else None
-            if cand is not None:
-                enq_date = cand
-                break
+            if isinstance(d, dict) and (d.get("enquiryData") or {}).get("date") is not None:
+                return {**ev, "enquiryData": d["enquiryData"]}
+    return ev
+
+
+def _lead_row(ev: dict) -> dict:
+    """One lead's display row: identity and the enquiry vs wedding dates."""
+    enquired = (ev.get("enquiryData") or {}).get("date")
     return {
-        "event_id": event_id,
-        "enquiry_date": date_str(enq_date, _zone()) if enq_date else "",
+        "event_id": ev["_id"],
+        "enquiry_date": date_str(enquired, _zone()) if enquired else "",
         "wedding_date": date_str(ev.get("date"), _zone()) if ev.get("date") else "",
         "status": EVENT_STATUS.get(ev.get("status"), s(ev.get("status"))),
         "couple": _couple(ev),
@@ -2460,7 +2466,7 @@ def _categories(client, count: Optional[int]) -> tuple:
     """The categories, which one publication serves whole, as `_catalog_list` reads."""
     rows = client.read_categories()
     return rows[:count], {"more": count is not None and len(rows) > count,
-                          "missing": 0, "why_missing": None}
+                          "missing": [], "why_missing": None}
 
 
 def _category(client, record_id: str) -> tuple:

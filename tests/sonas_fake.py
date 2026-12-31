@@ -249,9 +249,12 @@ class FakeSonas:
         return self.docs("activities", list(self.collections["activities"])[-limit:])
 
     def pub_tabular_genericPub(self, table, *asked):
-        return [] if table == "UserList" else self.rows(table, *asked)
+        return [] if table in ("UserList", "EventList") else self.rows(table, *asked)
 
     def pub_usersWithLastLogin(self, table, *asked):
+        return self.rows(table, *asked)
+
+    def pub_eventsComposite(self, table, *asked):
         return self.rows(table, *asked)
 
     def rows(self, table, *asked):
@@ -263,7 +266,7 @@ class FakeSonas:
                 for collection, i, doc in self.docs(TABLES[table][0], ids)
                 if matches({**doc, "_id": i}, selector)]
 
-    def pub_tabular_getInfo(self, table, selector, _sort, skip, limit, _search, _refresh):
+    def pub_tabular_getInfo(self, table, selector, _sort, skip, limit, _search, _refresh=0):
         if table == "EventList":
             selector = {"status": {"$in": BOOKED_OR_CANCELLED}, **selector}
         docs = self.collections[TABLES[table][0]]

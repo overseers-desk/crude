@@ -76,6 +76,12 @@ TABLES = {
         "name", "initials", "address", "capacity", "tenantId", "colours"]),
     "UserList": Table("usersWithLastLogin", "users", [
         "profile", "permissionData", "emails", "lastLogin", "lastLoginType"]),
+    "EventList": Table("eventsComposite", "events", [
+        "status", "date", "enquiryData", "heldOnDate", "confirmedDate", "reference", "type",
+        "sectionStatus", "packageId", "foodProductMenuId", "currentMain",
+        "currentAdditional", "customers", "endDate", "venueId", "labelIds", "config",
+        "includedMain", "includedAdditional", "transactionData", "reservedAreaIds", "name",
+        "tenantId", "lastCustomerInteractionType", "nextCustomerInteractionType"]),
 }
 
 # The tables crude reads that Sonas does not count: the count that comes with their
@@ -421,6 +427,11 @@ EVENT_TYPE = {
 }
 
 
+def _of_any_status(selector: dict) -> dict:
+    """An ``EventList`` selector that holds the table's own status filter off."""
+    return {"status": {"$in": list(EVENT_STATUS)}, **selector}
+
+
 class SonasClient:
     """One authenticated DDP session against Sonas, scoped to a tenant.
 
@@ -534,8 +545,8 @@ class SonasClient:
         of ids, then their documents, which carry the table's own fields.
 
         Returns ``(rows, info)`` with ``info = {more, missing, why_missing}``:
-        whether rows may follow these, how many of the ids came with no document,
-        and what the data publication did instead of sending one.
+        whether rows may follow these, the ids that came with no document, and what
+        the data publication did instead of sending one.
         """
         selector = selector or {}
         docs, shortfalls = {}, []
@@ -549,7 +560,7 @@ class SonasClient:
         ids = self._tabular_ids(table, selector, sort=sort, skip=skip, limit=limit,
                                 on_page=read_docs)
         rows = [docs[i] for i in ids if i in docs]
-        return rows, {"more": len(ids) == limit, "missing": len(ids) - len(rows),
+        return rows, {"more": len(ids) == limit, "missing": [i for i in ids if i not in docs],
                       "why_missing": shortfalls[0] if shortfalls else None}
 
     def _tabular_ids(self, table, selector, *, sort=None, skip=0, limit=None,
@@ -647,8 +658,13 @@ class SonasClient:
         selector that names none is sent with all of them. Read-only: a
         subscription, never a method call.
         """
-        return self._tabular_ids(
-            "EventList", {"status": {"$in": list(EVENT_STATUS)}, **selector})
+        return self._tabular_ids("EventList", _of_any_status(selector))
+
+    def events_matching(self, selector: dict) -> tuple:
+        """The events that ``event_ids_matching`` finds, with the fields of the web
+        app's event list, and the ids of any that came with no document."""
+        rows, info = self.read_tabular("EventList", selector=_of_any_status(selector), limit=None)
+        return rows, info["missing"]
 
     def iter_all_event_ids(self, statuses=range(8)) -> list:
         """Every event id whose status is in ``statuses`` (the export path's

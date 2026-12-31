@@ -200,7 +200,7 @@ def test_sonas_tabular_read(crude_config):
         # these reads failed in August 2026.
         for table, record_pub in (("ServiceList", "service"), ("UserList", "user")):
             rows, info = client.read_tabular(table)
-            assert info["why_missing"] is None and info["missing"] == 0
+            assert info["why_missing"] is None and info["missing"] == []
             if rows:
                 record, _sent = client.read_record(record_pub, rows[0]["_id"],
                                                    TABLES[table].collection)

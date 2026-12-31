@@ -68,8 +68,9 @@ Out of scope (§8): reviews, platform-contracts, workflows, forms, `document add
   Subscriptions and the accounts login method are unaffected. `ddp_connect` does as the
   web app does: it reads the version off the index page and declares it right after
   `connected`. When that fails a read goes on without it, and a write that is then
-  refused gives the reason. Reading the version off the page is **[live]**; declaring it
-  is untested from crude (§11).
+  refused gives the reason. Reading the version off the page and declaring it are
+  **[live]** (2026-12-31, on a connection with no login: the method answers with no
+  error). That a write is then accepted is untested from crude (§11).
 - **Rate limit**: method calls beyond roughly two a second are refused with
   `too-many-requests` ("You must wait N seconds") **[reported from a bulk run in the
   web app, 2026-11]**. Meteor's limiter refuses a call before it runs and gives the wait
@@ -558,6 +559,10 @@ a given `enquiry_source` category (resolved from its name), by enquiry date
 reaches the date-less fresh enquiries `event list` cannot (§6.1). `status` names all
 eight statuses when `--status` does not narrow them: a selector without one is held to
 booked and cancelled events, which is how the count came out at 2 of 332 up to 1.8.1.
+`--list` and `--json` read the leads themselves with the ids, a page at a time from the
+table's data pub `eventsComposite` (§5), and any that it leaves out from
+`eventBasicInfo`, one by one. That takes some 3 seconds each, so 332 leads would take a
+quarter of an hour that way; by the page they take 20 seconds.
 This is the read-only substitute for the unexposed `reportGenerate`
 `SalesFunnel`/`EventMarketing` reports below.
 
@@ -864,14 +869,15 @@ retires them together.
   own connection succeeded. Every write method crude sends is a `PermissionMethod`,
   as is the read-style `eventCanChangeStatus`; subscriptions are unaffected.
   `calendarEventDelete` had worked from crude before, so the check came with a
-  later release. crude now declares the version Sonas serves on every connection.
-  That is what the web app was seen to do, and it is untested from crude:
+  later release. crude now declares the version Sonas serves on every connection, as
+  the web app does, and Sonas takes it (§2). No write has been tried since:
   `crude-sonas activity verify <activityId>` on an entry already verified, which
-  only re-stamps its date, shows whether writes are accepted.
+  only re-stamps its date, shows whether they are accepted.
 - `event leads` has named every status in its selector since the undercount of §6.3
   was found. `event export` reads the whole account with the same status selector
   **[live]**; the leads count itself has not been checked against a source whose
-  number of leads is known.
+  number of leads is known, nor `eventsComposite` read from crude: when it delivers
+  nothing the command says so and reads the leads one by one.
 - T3 catalog reads were live in June 2026 and delivered no rows from July on. They now
   send the web app's own requests (§6.4), which have not been run from crude:
   `crude-sonas package list` shows whether the rows arrive. The catalog write-method

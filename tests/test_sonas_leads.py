@@ -61,15 +61,13 @@ def stub(monkeypatch):
         captured["selector"] = selector
         return ["E1", "E2", "E3"]
 
-    def read_pub(name, params, **kwargs):
-        if name == "eventBasicInfo":
-            return [{"_collection": "events", "_id": params[0], "status": 0,
-                     "enquiryData": {"date": {"$date": 1767225600000}}}]
-        return []
+    def events_matching(selector):
+        return [{"_id": i, "status": 0, "enquiryData": {"date": {"$date": 1767225600000}}}
+                for i in event_ids_matching(selector)], []
 
     client = SimpleNamespace(read_categories=lambda: list(SOURCES),
                              event_ids_matching=event_ids_matching,
-                             read_pub=read_pub, close=lambda: None)
+                             events_matching=events_matching, close=lambda: None)
     monkeypatch.setattr(cli, "find_config", lambda: "config.toml")
     monkeypatch.setattr(cli, "read_config", lambda path: CONFIG)
     # The typed dates are read in the config's timezone, looked up in crude_common.
@@ -114,4 +112,5 @@ def test_leads_json_shape(stub, capsys):
     assert payload["count"] == 3
     assert payload["from"] == "2026-01-01"
     assert len(payload["leads"]) == 3
-    assert payload["leads"][0]["event_id"] == "E1"
+    assert payload["leads"][0] == {"event_id": "E1", "enquiry_date": "2026-01-01",
+                                   "wedding_date": "", "status": "Enquiry", "couple": ""}

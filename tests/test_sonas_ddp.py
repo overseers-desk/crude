@@ -226,6 +226,22 @@ def test_leads_lists_every_lead_past_the_first_page(leads):
     payload = json.loads(run("event", "leads", "--source", "Wedding Expo", "--json").output)
     assert payload["count"] == 250
     assert len({row["event_id"] for row in payload["leads"]}) == 250
+    # A page of events at a time: one by one they took over ten minutes.
+    assert leads.subs("eventBasicInfo") == [] and leads.now < 60
+
+
+def test_a_lead_the_pages_left_out_is_read_on_its_own(leads):
+    leads.collections["events"]["E001"]["customers"] = [
+        {"main": True, "firstname": "Ann", "lastname": "Lee"}]
+    whole = leads.pub_eventsComposite
+    leads.pub_eventsComposite = lambda table, ids, *rest: [
+        doc for doc in whole(table, ids, *rest) if doc[1] != "E001"]
+    note, _, body = run("event", "leads", "--source", "Wedding Expo", "--json").output.partition("{")
+    assert "left 1 of the lead(s) out of its list" in note
+    payload = json.loads("{" + body)
+    assert payload["count"] == 250 and leads.subs("eventBasicInfo") == [["E001"]]
+    row = next(r for r in payload["leads"] if r["event_id"] == "E001")
+    assert (row["couple"], row["enquiry_date"], row["status"]) == ("Ann Lee", "2026-11-24", "Enquiry")
 
 
 # ---- the catalog: asked for as the web app asks, whole one record at a time ----
