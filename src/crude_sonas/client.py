@@ -461,7 +461,8 @@ class SonasClient:
                      search: str = "", proj: dict = None, collection: str = None):
         """The rows of an aldeed:tabular table (docs/sonas.md §5), the first
         ``limit`` of them or, with None, every one. Returns ``(rows, info)`` with
-        ``info = {recordsTotal, recordsFiltered}``.
+        ``info = {recordsTotal, recordsFiltered, undelivered}``; ``undelivered``
+        says what the data pub did when it was asked for rows and sent none.
         """
         info = {"recordsTotal": None, "recordsFiltered": None}
 
@@ -493,16 +494,24 @@ class SonasClient:
         rec = next(iter(store.get("tabular_records", {}).values()), {})
         ids = rec.get("ids") or []
         info = {"recordsTotal": rec.get("recordsTotal"),
-                "recordsFiltered": rec.get("recordsFiltered")}
+                "recordsFiltered": rec.get("recordsFiltered"),
+                "undelivered": None}
         rows = []
         if ids:
+            refusal, accepted = None, False
             for params in ([table, ids, proj], [ids, proj], [table, ids], [ids]):
                 try:
                     rows = self.read_pub(data_pub, params, collection=collection)
-                except RuntimeError:
+                except RuntimeError as e:
+                    refusal = refusal or e
                     continue
+                accepted = True
                 if rows:
                     break
+            if not rows:
+                info["undelivered"] = (
+                    f"{data_pub} accepted the request and published nothing" if accepted
+                    else f"{data_pub} refused every form of the request: {refusal}")
         ddp_unsub(self.conn, sid)
         return rows, info
 

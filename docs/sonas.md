@@ -563,6 +563,20 @@ delivering into these collections:
 | `DrinksList` | `drinks` | | `VenueList` | `venues` |
 | `PackageList` | `price-lists` | | `UserList` | `users` |
 
+**Broken since mid-2026.** Counts and ids arrive and `tabular_genericPub` delivers no
+document: seen for `CategoriesList` (2026-07-24) and `PackageList`, `ServiceList` and
+`DrinksList` (2026-08-15); the other four are untried. The cause is open, and the
+warning crude prints tells the two candidates apart:
+
+- "accepted the request and published nothing": the package's generic pub does this,
+  with no error, when a table's `allow` or `allowFields` turns down the fields asked
+  for **[read from the package's source]**. crude asks with an empty projection, which
+  means every field; the web app always names the table's own. The fix would be to
+  name them too.
+- "refused every form of the request": the pub is gone or has a new signature. The
+  tables then have a data pub of their own, whose name is in the table's definition in
+  the dynamic-import chunk (below).
+
 All eight declare `searching: false` in their tabular definitions and ignore
 `tabular_getInfo`'s searchTerm (confirmed live: counts stay unfiltered; on
 `EventList` the same term does change the counts), so crude's `--search`
@@ -839,6 +853,6 @@ retires them together.
   was found. `event export` reads the whole account with the same status selector
   **[live]**; the leads count itself has not been checked against a source whose
   number of leads is known.
-- T3 catalog reads are live (§6.4); the catalog write-method args remain
-  unconfirmed.
+- T3 catalog reads were live in June 2026 and deliver no rows since (§6.4); the
+  catalog write-method args remain unconfirmed.
 - Tabular data-pub signatures vary per table; use the try-in-order approach in §5.

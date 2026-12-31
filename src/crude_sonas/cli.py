@@ -426,12 +426,9 @@ def _tabular_list(table: str, data_pub: str, columns: Optional[List[Tuple[str, s
         raise typer.Exit(1)
     finally:
         client.close()
-    if info.get("recordsTotal") and not rows:
-        typer.echo(
-            f"Warning: {table} counts {info['recordsTotal']} record(s) but data pub "
-            f"{data_pub!r} delivered none (signature mismatch? see docs/sonas.md §5).",
-            err=True,
-        )
+    if info.get("undelivered"):
+        typer.echo(f"Warning: {table} counts {info['recordsFiltered']} record(s) and delivered "
+                   f"none: {info['undelivered']} (docs/sonas.md §6.4).", err=True)
     if search:
         rows = [r for r in rows if _matches(r, search)]
         matched = len(rows)
@@ -2417,14 +2414,18 @@ def _make_catalog_app(label: str, help_text: str, table: str, data_pub: str,
     ):
         client = _client()
         try:
-            rows, _info = client.read_tabular(table, data_pub=data_pub,
-                                              selector={"_id": record_id},
-                                              limit=2, collection=collection)
+            rows, info = client.read_tabular(table, data_pub=data_pub,
+                                             selector={"_id": record_id},
+                                             limit=2, collection=collection)
         except Exception as e:
             typer.echo(f"Error fetching {label} {record_id}: {e}", err=True)
             raise typer.Exit(1)
         finally:
             client.close()
+        if info.get("undelivered"):
+            typer.echo(f"Error: {table} has {label} {record_id} and did not deliver it: "
+                       f"{info['undelivered']} (docs/sonas.md §6.4).", err=True)
+            raise typer.Exit(1)
         if not rows:
             typer.echo(f"Error: {label} {record_id} not found in {table}.", err=True)
             raise typer.Exit(1)

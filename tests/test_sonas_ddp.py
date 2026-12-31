@@ -169,3 +169,33 @@ def test_leads_lists_every_lead_past_the_first_page(leads):
     payload = json.loads(run("event", "leads", "--source", "Wedding Expo", "--json").output)
     assert payload["count"] == 250
     assert len({row["event_id"] for row in payload["leads"]}) == 250
+
+
+# ---- catalog tables that count records and deliver none -----------------------
+
+
+@pytest.fixture
+def suppliers(sonas):
+    sonas.collections["suppliers"] = {"S1": {"description": "florist"}, "S2": {"description": "band"}}
+    return sonas
+
+
+def test_an_empty_publication_is_told_from_a_refused_one(suppliers):
+    suppliers.pub_tabular_genericPub = lambda *_params: []
+    out = run("supplier", "list").output
+    assert "SuppliersList counts 2 record(s) and delivered none" in out
+    assert "tabular_genericPub accepted the request and published nothing" in out
+
+
+def test_a_refused_publication_gives_the_servers_reason(suppliers):
+    suppliers.pub_tabular_genericPub = None
+    out = run("supplier", "list").output
+    assert "tabular_genericPub refused every form of the request" in out
+    assert "Subscription 'tabular_genericPub' not found" in out
+
+
+def test_get_does_not_call_an_undelivered_record_missing(suppliers):
+    assert "supplier S9 not found" in refused("supplier", "get", "S9")
+    suppliers.pub_tabular_genericPub = lambda *_params: []
+    out = refused("supplier", "get", "S1")
+    assert "has supplier S1 and did not deliver it" in out and "not found" not in out

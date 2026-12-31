@@ -199,8 +199,10 @@ def test_sonas_tabular_read(crude_config):
         # tabular_genericPub(tableName, ids, projection) serves it (collection
         # auto-detected as "services").
         rows, info = client.read_tabular("ServiceList", data_pub="tabular_genericPub")
-        assert isinstance(rows, list)
         assert isinstance(info["recordsTotal"], int)
+        # Counts that arrive with no rows are how this read failed in August 2026.
+        assert info["undelivered"] is None
+        assert len(rows) == min(info["recordsFiltered"], 50)
         if rows:
             assert rows[0].get("_id")
     finally:
