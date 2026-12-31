@@ -17,7 +17,7 @@ import time
 from crude_common import asof
 from crude_common.httpapi import HttpSession
 from crude_common.output import note_cut
-from crude_common.paging import every_record
+from crude_common.paging import each_page, every_record
 
 # Default page_num/page_size page.
 PAGE_SIZE = 100
@@ -154,50 +154,33 @@ class AirwallexSession(HttpSession):
         """
         if every_record(False, limit):
             all_pages, limit = True, None
-        results = []
-        base = dict(params or {})
-        base.setdefault("page_size", page_size)
-        page = 0
-        while True:
-            base["page_num"] = page
-            data = self._get(path, params=base, headers=headers)
-            chunk = _items(data)
-            if not chunk:
-                break
-            results.extend(chunk)
-            if limit is not None and len(results) >= limit:
-                break
-            has_more = _has_more(data)
-            if not has_more:
-                break
-            if limit is None and not all_pages:
-                note_cut(len(results), certain=True)
-                break
-            page += 1
-        return results[:limit] if limit is not None else results
+        base = {"page_size": page_size, **(params or {})}
 
-    def paginate_cursor(self, path, *, params=None, limit=None):
-        """Page a cursor collection (balance history) via page_after/has_more.
+        def fetch(page):
+            page = page or 0
+            data = self._get(path, params={**base, "page_num": page}, headers=headers)
+            items = _items(data)
+            return items, page + 1 if items and _has_more(data) else None
 
-        The response carries the next cursor in ``page_after``; follow it until
-        ``has_more`` is False or no cursor is returned.
+        if limit is None and not all_pages:
+            items, following = fetch(None)
+            if following is not None:
+                note_cut(len(items), certain=True)
+            return items
+        return list(each_page(fetch, limit=limit))
+
+    def paginate_cursor(self, path, *, params=None):
+        """Yield the records of a collection that pages by bookmark (balance history).
+
+        ``page`` asks for a page by its bookmark, 0 being the first, and an answer names
+        the one after it in ``page_after``, null on the last.
         """
-        results = []
-        base = dict(params or {})
-        while True:
-            data = self._get(path, params=base)
-            chunk = _items(data)
-            if not chunk:
-                break
-            results.extend(chunk)
-            if limit is not None and len(results) >= limit:
-                break
-            has_more = _has_more(data)
-            cursor = data.get("page_after") if isinstance(data, dict) else None
-            if not has_more or not cursor:
-                break
-            base["page_after"] = cursor
-        return results[:limit] if limit is not None else results
+        def fetch(bookmark):
+            data = self._get(path, params={**(params or {}), "page": bookmark or 0})
+            following = data.get("page_after") if isinstance(data, dict) else None
+            return _items(data), following or None
+
+        yield from each_page(fetch)
 
 
 class AirwallexClient:

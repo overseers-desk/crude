@@ -103,20 +103,34 @@ done
 %changelog
 * Thu Dec 31 2026 Claude <noreply@anthropic.com> - 1.9.0-1
 - Every list says on stderr when it stops short of its last record, so that
-  its count is not read as a total, and --all reaches the end, but for what
-  a service itself does not serve: past Clover's first 10000, and past the
-  newest 1000 entries of a Sonas activity log, the command says it stopped.
-  --all is new on the ATDW, Skål, Wise, Facebook and Mautic lists, on
-  Sonas's catalogs and activity log, and on Xero's assets, projects, tasks,
-  time entries, project users, feed connections and statements.
+  its count is not read as a total, and --all reaches the end, but for what a
+  service itself does not serve. The command names that: Clover's rows past
+  the first 10000 and its payments of more than 90 days ago, the entries of a
+  Sonas activity log past the newest 1000, and Rezdy's extras whose names
+  begin with neither a letter nor a digit. --all is new on the ATDW, Skål,
+  Wise, Facebook and Mautic lists, on Sonas's catalogs and activity log, and
+  on Xero's assets, projects, tasks, time entries, project users, feed
+  connections and statements.
 - --limit asks for more than the server answers at once by going on to the
-  next page. So does crude-deputy's resource query --max, which was the
-  size of a page, and crude-xero asset list --limit with it. --limit 0 is
-  no limit on every list: some of them read it so and some printed nothing.
-  A negative one is refused.
-- crude-clover: orders list --since no longer loses orders. Past 10000 it
-  stopped, and the mark it saved for the next sync lay beyond the orders it
-  had not written.
+  next page. So does crude-deputy's resource query --max, which was the size
+  of a page, and crude-xero asset list --limit with it. --limit 0 is no limit
+  on every list: some of them read it so and some printed nothing. A negative
+  one is refused. A record that comes in while a list is read is shown once.
+- crude-airwallex: balance history asks as Airwallex's reference says. It had
+  sent --from and --to under names the reference does not know, and without
+  dates Airwallex gives the last 7 days only. A longer range is read a week at
+  a time. A plain call shows 100 entries and says when there are more; --all
+  is new there. Not tried with a login yet.
+- crude-clover: orders list --since no longer loses orders. It read them in
+  pages, and one could fall between two when another was paid meanwhile; past
+  10000 it stopped. The mark it saved for the next sync lay beyond the orders
+  it had not written. It now reads by time and never in pages. --from/--to
+  over a day that is not over no longer gives an order twice.
+- crude-rezdy: --limit counts the bookings inside the window of booking list
+  --updated-to and booking cancellations --to. It counted all that were read,
+  so the list came out short or empty. resource sessions keeps to its --limit,
+  which Rezdy ignores.
+- crude-skal: club list shows every club. It stopped at 50.
 - crude-sonas: event leads counts every lead of a source. It counted only
   those booked or cancelled, which leaves out every open enquiry. With --list
   or --json it reads the leads a page at a time, not one by one.
@@ -151,8 +165,9 @@ done
   create-enquiry --help no longer ends in a traceback.
 - For programs that import the packages: SonasClient.read_tabular takes a
   table of crude_sonas.client.TABLES and lost data_pub, search, proj and
-  collection. The list calls of the Airwallex and Xero clients say on
-  stderr when they stop after a first page.
+  collection. AirwallexSession.paginate_cursor yields the records and lost
+  limit. The list calls of the Airwallex and Xero clients say on stderr when
+  they stop after a first page.
 
 * Sat Nov 21 2026 Rivermill Webmaster <pt7535886@gmail.com> - 1.8.1-1
 - crude-sonas: each install presents its own device fingerprint to Sonas,

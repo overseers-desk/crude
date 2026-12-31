@@ -342,15 +342,8 @@ class RezdyClient:
         return self._write("POST", "/bookings/quote", body)
 
     def paginate(self, limit: int = 100, **kwargs) -> list:
-        """Fetch all pages from list_bookings, incrementing offset until a short page."""
-        results, offset = [], 0
-        while True:
-            page = self.list_bookings(limit=limit, offset=offset, **kwargs)
-            results.extend(page)
-            if len(page) < limit:
-                break
-            offset += limit
-        return results
+        """Every booking that ``list_bookings`` finds, read ``limit`` at a time."""
+        return self.walk(lambda n, o: self.list_bookings(limit=n, offset=o, **kwargs), limit)
 
     # ------------------------------------------------------------------
     # Customers
@@ -685,16 +678,7 @@ class RezdyClient:
     def product_names(self) -> dict:
         """Cached {productCode: name}, for annotating bare codes in output."""
         if "products" not in self._name_caches:
-            mapping = {}
-            offset = 0
-            while True:
-                page = self.list_products(limit=100, offset=offset)
-                for p in page:
-                    code = p.get("productCode")
-                    if code:
-                        mapping[code] = p.get("name", "")
-                if len(page) < 100:
-                    break
-                offset += 100
-            self._name_caches["products"] = mapping
+            self._name_caches["products"] = {
+                p["productCode"]: p.get("name", "")
+                for p in self.all_products() if p.get("productCode")}
         return self._name_caches["products"]

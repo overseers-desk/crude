@@ -1,14 +1,20 @@
-"""Walking a list that pages by offset to its end.
+"""Walking a list that comes in pages to its end.
 
-A loop over pages goes wrong in two ways, and both have been met here. Waiting
+A loop over pages goes wrong in three ways, and all have been met here. Waiting
 for a short page never ends on an endpoint that ignores the offset and answers
 with its first page every time. Taking any short page for the last one stops
 early on a server whose own cap is below the page asked for, and the list then
-reads as complete. The walk below avoids both by watching for new records.
+reads as complete. And a record that comes in while the list is read pushes
+another over the edge of a page, where it is met again. The walks below avoid
+all three by watching for new records.
+
+What no walk over pages can avoid: a record that goes while the list is read
+moves the ones behind it up, and one of them can be missed.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import typer
@@ -24,7 +30,19 @@ def record_key(record, id_key: str = "id"):
     """What makes a record the same record again: its id, else all of it."""
     if isinstance(record, dict) and record.get(id_key) is not None:
         return ("id", record[id_key])
-    return ("all", json.dumps(record, sort_keys=True, default=str))
+    text = json.dumps(record, sort_keys=True, default=str)
+    return ("all", hashlib.blake2b(text.encode(), digest_size=16).digest())
+
+
+def _unseen(records, seen: set, id_key: str) -> list:
+    """The records not met before, which join ``seen``."""
+    new = []
+    for record in records:
+        key = record_key(record, id_key)
+        if key not in seen:
+            seen.add(key)
+            new.append(record)
+    return new
 
 
 def each(fetch, page: int = WALK_PAGE, *, offset: int = 0, limit: int | None = None,
@@ -34,29 +52,45 @@ def each(fetch, page: int = WALK_PAGE, *, offset: int = 0, limit: int | None = N
     ``fetch(count, offset)`` returns up to ``count`` records from ``offset`` on.
     The walk ends on a page with nothing new in it, which is an empty one past
     the end, or the same records again from an endpoint that ignores the offset.
-    A record seen twice is given once.
+    A record met twice is given once.
 
     ``short_page_ends`` also ends it on a page shorter than was asked for, which
     saves the last request. It is for an API known to fill every page it can.
     """
-    seen, given = set(), 0
+    seen, given, start = set(), 0, offset
     while limit is None or given < limit:
-        count = page if limit is None else min(page, limit - given)
+        # Past the first page a whole one is asked for, whatever is still wanted: a page
+        # of one could be a record met before, that a new one has pushed there.
+        count = page if limit is None or offset != start else min(page, limit)
         got = fetch(count, offset)
-        fresh = 0
-        for record in got:
-            key = record_key(record, id_key)
-            if key in seen:
-                continue
-            seen.add(key)
-            fresh += 1
+        new = _unseen(got, seen, id_key)
+        for record in new if limit is None else new[:limit - given]:
             given += 1
             yield record
-            if given == limit:
-                return
-        if not fresh or (short_page_ends and len(got) < count):
+        if not new or (short_page_ends and len(got) < count):
             return
         offset += len(got)
+
+
+def each_page(fetch, *, limit: int | None = None, id_key: str = "id"):
+    """The records of pages that each name the next as they come, or ``limit`` of them.
+
+    ``fetch(mark)`` returns a page's records and the mark of the next page, None after
+    the last, and is first called with None. An empty page is not taken for the last:
+    Google's and Facebook's services can send one and name another after it. The walk
+    does end where it would go round for ever, on a mark that was followed before or a
+    page that holds only records met before. A record met twice is given once.
+    """
+    seen, followed, given, mark = set(), set(), 0, None
+    while limit is None or given < limit:
+        got, mark = fetch(mark)
+        new = _unseen(got, seen, id_key)
+        for record in new if limit is None else new[:limit - given]:
+            given += 1
+            yield record
+        if mark is None or mark in followed or (got and not new):
+            return
+        followed.add(mark)
 
 
 def walk(fetch, page: int = WALK_PAGE, *, offset: int = 0, limit: int | None = None,

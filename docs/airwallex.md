@@ -50,6 +50,12 @@ These were confirmed against a live production account; treat them as ground tru
   (snake_case query params, ISO-8601 UTC); confirmed filtering (a 2020 window returned 0, a recent
   window returned the page cap). The `--to` bound is the exclusive next-local-midnight, so a
   half-open `[from, to)` range covers the whole to-date regardless of zone.
+- **Balance history (from the API reference, not yet verified live):** `balances/history` takes
+  `from_post_at` (inclusive) and `to_post_at` (exclusive), not the `*_created_at` names, and
+  `page`, the bookmark that the last answer gave in `page_after` (null on the last page), 0 for
+  the first page. A range of dates may span 7 days at most (`time_range_exceed`), so crude reads
+  a longer one as several. With no dates it covers the last 7 days only, but the whole history
+  when `page` is given, so crude always gives it.
 - **Payouts group (verified live):** all snake_case. Paths: `GET /api/v1/beneficiaries` (+ `/{id}`),
   writes `POST /api/v1/beneficiaries/create|update/{id}|delete/{id}`; `GET /api/v1/transfers`
   (+ `/{id}`), `POST /api/v1/transfers/create`; `GET /api/v1/fx/rates/current`,
@@ -77,7 +83,7 @@ Core treasury reads (read-only):
     crude-airwallex login                                   # confirm credentials, report token expiry
     crude-airwallex account get
     crude-airwallex balance current
-    crude-airwallex balance history [--currency] [--from] [--to] [--limit]
+    crude-airwallex balance history [--currency] [--from] [--to] [--limit] [--all]
     crude-airwallex transaction list [--currency] [--status] [--from] [--to] [--all] [--limit]
     crude-airwallex transaction get <id>
 

@@ -17,7 +17,7 @@ from urllib3.filepost import encode_multipart_formdata
 
 from crude_common import asof
 from crude_common.output import note_full_page
-from crude_common.paging import every_record
+from crude_common.paging import each_page, every_record
 from crude_xero.client import PAGE_SIZE
 
 BASE = "files"
@@ -56,21 +56,18 @@ class FilesAPI:
         """
         if every_record(False, limit):
             all_pages, limit = True, None
-        results = []
-        page = 1
-        while True:
-            params = {"pagesize": pagesize, "page": page}
-            chunk = _items(self.session._get(BASE, "Files", params=params))
-            results.extend(chunk)
-            if limit is not None and len(results) >= limit:
-                break
-            if len(chunk) < pagesize:
-                break
-            if limit is None and not all_pages:
-                note_full_page(len(chunk), pagesize, all_pages, limit)
-                break
-            page += 1
-        results = results[:limit] if limit is not None else results
+
+        def fetch(page):
+            page = page or 1
+            chunk = _items(self.session._get(
+                BASE, "Files", params={"pagesize": pagesize, "page": page}))
+            return chunk, page + 1 if len(chunk) >= pagesize else None
+
+        if limit is None and not all_pages:
+            results, _following = fetch(None)
+            note_full_page(len(results), pagesize, all_pages, limit)
+        else:
+            results = list(each_page(fetch, limit=limit))
         # Files carry real created/updated stamps: drop created-after, flag
         # updated-after (the true created-time rule, unlike Accounting).
         return asof.bound_records(results, "CreatedDateUtc", "UpdatedDateUtc", what="file")
@@ -143,8 +140,14 @@ class FilesAPI:
         return _items(self.session._get(BASE, f"Files/{file_id}/Associations"))
 
     def list_object_associations(self, object_id):
-        """List the files associated with an accounting object."""
-        return _items(self.session._get(BASE, f"Associations/{object_id}"))
+        """List the files associated with an accounting object, every page of them."""
+        def fetch(page):
+            page = page or 1
+            chunk = _items(self.session._get(
+                BASE, f"Associations/{object_id}", params={"pagesize": PAGE_SIZE, "page": page}))
+            return chunk, page + 1 if len(chunk) >= PAGE_SIZE else None
+
+        return list(each_page(fetch))
 
     def create_association(self, file_id, body):
         """Associate a file with an object (POST, e.g. ``{ObjectId, ObjectType, ObjectGroup}``)."""

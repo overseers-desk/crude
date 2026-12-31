@@ -20,6 +20,7 @@ import requests
 
 from crude_common.httpapi import HttpSession
 from crude_common.localtime import parse_iso_utc
+from crude_common.paging import each_page
 
 SCOPE = "https://www.googleapis.com/auth/business.manage"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -146,15 +147,12 @@ class BusinessProfileSession(HttpSession):
 
     def _pages(self, url, params, key):
         """Yield the items under ``key`` from every page of a list call."""
-        p = dict(params)
-        while True:
-            page = self._get(url, params=p)
-            for item in page.get(key) or []:
-                yield item
-            token = page.get("nextPageToken")
-            if not token:
-                return
-            p["pageToken"] = token
+        def fetch(token):
+            page = self._get(url, params={
+                **params, **({} if token is None else {"pageToken": token})})
+            return page.get(key) or [], page.get("nextPageToken") or None
+
+        yield from each_page(fetch)
 
     # -- accounts and locations ---------------------------------------------
 

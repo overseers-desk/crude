@@ -12,7 +12,6 @@ single list-valued key by position, mirroring rezdy's `_payload`. A thin
 
 from __future__ import annotations
 
-import json as _json
 import time
 
 import requests
@@ -20,7 +19,7 @@ import typer
 
 from crude_common import asof
 from crude_common.output import note_cut, note_full_page
-from crude_common.paging import every_record
+from crude_common.paging import each_page, every_record
 
 PRODUCT_BASES = {
     "accounting": "https://api.xero.com/api.xro/2.0/",
@@ -315,39 +314,25 @@ class XeroSession:
         single-page stop.
 
         Several Accounting endpoints (Accounts, Items, TaxRates, ...) ignore
-        `page` and return the whole collection on every request; asking for the
-        next page would loop forever on the same data. The walk therefore stops
-        as soon as a page repeats the previous page's first record: a genuinely
-        paged endpoint never does that, an unpaged one always does.
+        `page` and return the whole collection on every request. The walk ends on
+        a page with nothing new in it, which is what those answer a second time.
 
         A first page that came back full is said on stderr to have more behind it,
         here and not by the caller, whose WORLD_AS_OF bound may drop rows of it.
         """
         if every_record(False, limit):
             all_pages, limit = True, None
-        results = []
-        page = 1
-        base = dict(params or {})
-        prev_first = None
-        while True:
-            base["page"] = page
-            chunk = _extract_list(self._get(product, path, params=base))
-            if not chunk:
-                break
-            first = _json.dumps(chunk[0], sort_keys=True, default=str)
-            if first == prev_first:
-                break
-            prev_first = first
-            results.extend(chunk)
-            if limit is not None and len(results) >= limit:
-                break
-            if len(chunk) < page_size:
-                break
-            if limit is None and not all_pages:
-                note_full_page(len(chunk), page_size, all_pages, limit)
-                break
-            page += 1
-        return results[:limit] if limit is not None else results
+
+        def fetch(page):
+            page = page or 1
+            chunk = _extract_list(self._get(product, path, params={**(params or {}), "page": page}))
+            return chunk, page + 1 if len(chunk) >= page_size else None
+
+        if limit is None and not all_pages:
+            chunk, _following = fetch(None)
+            note_full_page(len(chunk), page_size, all_pages, limit)
+            return chunk
+        return list(each_page(fetch, limit=limit))
 
     def list_items(self, product, path, unwrap, *, params=None, page=None,
                    page_size=None, limit=None, all_pages=False) -> list:
@@ -363,24 +348,24 @@ class XeroSession:
         """
         if every_record(False, limit):
             all_pages, limit = True, None
-        results = []
-        only = None if all_pages else page
-        number = only or 1
-        while True:
-            query = {**(params or {}), "pageSize": page_size,
-                     "page": number if only or number > 1 else None}
-            query = {k: v for k, v in query.items() if v is not None}
-            data = self._get(product, path, params=query or None)
-            results.extend(unwrap(data))
-            pagination = data.get("pagination") if isinstance(data, dict) else None
-            last = (pagination or {}).get("pageCount") or 1
-            if only or number >= last or (limit is not None and len(results) >= limit):
-                break
-            if limit is None and not all_pages:
-                note_cut(len(results), certain=True)
-                break
-            number += 1
-        return results[:limit] if limit is not None else results
+
+        def fetch(number):
+            query = {**(params or {}), "pageSize": page_size, "page": number}
+            data = self._get(product, path, params={
+                k: v for k, v in query.items() if v is not None} or None)
+            pagination = (data.get("pagination") if isinstance(data, dict) else None) or {}
+            number = number or 1
+            return unwrap(data), number + 1 if number < (pagination.get("pageCount") or 1) else None
+
+        if page and not all_pages:
+            items, _following = fetch(page)
+            return items[:limit] if limit is not None else items
+        if limit is None and not all_pages:
+            items, following = fetch(None)
+            if following is not None:
+                note_cut(len(items), certain=True)
+            return items
+        return list(each_page(fetch, limit=limit))
 
 
 class XeroClient:

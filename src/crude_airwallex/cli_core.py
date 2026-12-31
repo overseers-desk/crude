@@ -81,6 +81,7 @@ def balance_history(
     currency: Optional[str] = typer.Option(None, "--currency", help="Filter by currency."),
     from_: Optional[str] = typer.Option(None, "--from", help="From date YYYY-MM-DD (local)."),
     to: Optional[str] = typer.Option(None, "--to", help="To date YYYY-MM-DD (local, inclusive)."),
+    all_: bool = typer.Option(False, "--all", help="Fetch every page, not just the first."),
     limit: Optional[int] = typer.Option(None, "--limit", help="Maximum entries to return."),
     output_json: bool = _JSON,
 ):
@@ -89,7 +90,8 @@ def balance_history(
         currency=currency,
         from_=to_utc_iso(from_, tz=zone()) if from_ else None,
         to=to_utc_iso(to, end=True, tz=zone()) if to else None,
-        limit=limit,
+        all_pages=all_,
+        limit=None if all_ else limit,
     )
     emit_list(
         items,
@@ -130,7 +132,7 @@ def transaction_list(
         from_=to_utc_iso(from_, tz=zone()) if from_ else None,
         to=to_utc_iso(to, end=True, tz=zone()) if to else None,
         all_pages=all_,
-        limit=limit,
+        limit=None if all_ else limit,
     )
     emit_list(
         items,

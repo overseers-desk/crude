@@ -72,7 +72,7 @@ def conversion_list(
         from_=to_utc_iso(from_, tz=zone()) if from_ else None,
         to=to_utc_iso(to, end=True, tz=zone()) if to else None,
         all_pages=all_,
-        limit=limit,
+        limit=None if all_ else limit,
     )
     emit_list(
         items,

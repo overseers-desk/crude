@@ -9,8 +9,26 @@ records unchanged.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+from itertools import islice
+
+import typer
+
 from crude_common import asof
-from crude_airwallex.client import _items
+from crude_common.localtime import parse_iso_utc
+from crude_common.output import note_full_page
+from crude_common.paging import every_record
+from crude_airwallex.client import PAGE_SIZE, _items
+
+# The longest range of dates that the balance history can be asked for at once.
+HISTORY_SPAN = timedelta(days=7)
+
+
+def _instant(value: str, flag: str) -> datetime:
+    at = parse_iso_utc(value)
+    if at is None:
+        raise typer.BadParameter(f"{flag} takes a date (YYYY-MM-DD) or a time, not {value!r}.")
+    return at
 
 
 class CoreAPI:
@@ -26,20 +44,47 @@ class CoreAPI:
         """Current balance per held currency."""
         return _items(self.session._get("/api/v1/balances/current"))
 
-    def list_balance_history(self, *, currency=None, from_=None, to=None, limit=None) -> list:
-        """Balance-affecting entries (the ledger behind the balance), cursor-paged.
+    def list_balance_history(self, *, currency=None, from_=None, to=None,
+                             all_pages=False, limit=None) -> list:
+        """Balance-affecting entries (the ledger behind the balance): a page of them,
+        ``limit``, or with ``all_pages`` every one.
 
-        `from_`/`to` are ISO-8601 UTC instants (the CLI converts local dates).
-        Under WORLD_AS_OF the upper bound is clamped server-side and entries are
-        post-filtered on ``posted_at`` (the ledger's own instant).
+        `from_` (inclusive) and `to` (exclusive) are ISO-8601 UTC instants (the CLI
+        converts local dates). Under WORLD_AS_OF the upper bound is clamped and entries
+        are post-filtered on ``posted_at`` (the ledger's own instant).
         """
         asof.check_window_start(from_)
-        params = {"currency": currency, "from_created_at": from_,
-                  "to_created_at": asof.clamp_upper_iso(to)}
-        params = {k: v for k, v in params.items() if v is not None}
-        items = self.session.paginate_cursor("/api/v1/balances/history",
-                                             params=params or None, limit=limit)
+        whole = every_record(all_pages, limit)
+        entries = self._history({"currency": currency} if currency else {},
+                                from_, asof.clamp_upper_iso(to))
+        items = list(islice(entries, None if whole else PAGE_SIZE if limit is None else limit))
+        note_full_page(len(items), PAGE_SIZE, whole, limit)
         return asof.bound_records(items, "posted_at", what="balance entry")
+
+    def _history(self, params, from_, to):
+        """Yield the entries posted from ``from_`` until ``to``, either of them None.
+
+        Airwallex gives a call without dates the last 7 days, unless it asks for its pages
+        by bookmark, which gives it the whole history. Between two dates it answers for
+        7 days at most, so a longer range is read as several, the latest first.
+        """
+        path = "/api/v1/balances/history"
+        until = _instant(to, "--to") if to else None
+        if from_ is None:
+            for entry in self.session.paginate_cursor(path, params=params):
+                posted = parse_iso_utc(entry.get("posted_at"))
+                if until is None or (posted and posted < until):
+                    yield entry
+            return
+        first = _instant(from_, "--from")
+        # A day ahead, so that a clock which is slow leaves nothing out.
+        end = until or datetime.now(timezone.utc) + timedelta(days=1)
+        while end > first:
+            start = max(first, end - HISTORY_SPAN)
+            yield from self.session.paginate_cursor(path, params={
+                **params, "from_post_at": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "to_post_at": end.strftime("%Y-%m-%dT%H:%M:%SZ")})
+            end = start
 
     def list_financial_transactions(self, *, currency=None, status=None, from_=None,
                                     to=None, all_pages=False, limit=None) -> list:

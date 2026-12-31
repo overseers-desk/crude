@@ -24,6 +24,7 @@ import html
 
 from crude_common import asof
 from crude_common.httpapi import HttpSession
+from crude_common.paging import each_page
 
 # The rows of a list response sit under a key that is not always the URL segment.
 LIST_KEY = {
@@ -101,26 +102,19 @@ class MauticSession(HttpSession):
     def iter_rows(self, path, entity, *, params=None, max_items=None):
         """Yield rows of a list endpoint, walking Mautic's start/limit paging.
 
-        Stops on the reported total, on a short page, or once max_items is reached,
-        so a caller asking for 20 of 7820 contacts makes one request.
+        Stops at the total that Mautic reports, or on a short page where it reports
+        none (users/self among them), or once max_items is reached, so a caller asking
+        for 20 of 7820 contacts makes one request.
         """
-        p = dict(params or {})
-        start, got = 0, 0
-        while True:
-            p.update({"start": start, "limit": PAGE})
-            payload = self.get(path, params=p)
-            page = rows(payload, entity)
-            for item in page:
-                yield item
-                got += 1
-                if max_items and got >= max_items:
-                    return
-            total = payload.get("total")
-            start += len(page)
-            # A short page is the last one; the total is the stop for endpoints
-            # that report it, and some (users/self among them) do not.
-            if len(page) < PAGE or (total is not None and start >= int(total)):
-                return
+        def fetch(start):
+            start = start or 0
+            payload = self.get(path, params={**(params or {}), "start": start, "limit": PAGE})
+            page, total = rows(payload, entity), payload.get("total")
+            following = start + len(page)
+            more = following < int(total) if total is not None else len(page) == PAGE
+            return page, following if page and more else None
+
+        yield from each_page(fetch, limit=max_items or None)
 
     def fetch(self, path, entity, *, params=None, limit=None, created=None,
               modified=None, what=None):

@@ -442,7 +442,7 @@ def _catalog_list(read, columns: List[Tuple[str, str]], output_json: bool, what:
     if search:
         found = [r for r in rows if _matches(r, search)]
         summary = f"{len(found)} of {len(rows)} record(s) match {search!r}."
-        rows = found if limit is None or fetch_all else found[:limit]
+        rows = found[:limit]
     rows = asof.current_state(rows, f"{what}s (mutable catalog)")
     _emit(rows, output_json, columns=columns, what=what)
     if search and not output_json:

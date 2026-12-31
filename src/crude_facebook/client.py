@@ -24,6 +24,7 @@ import requests
 
 from crude_common import asof
 from crude_common.httpapi import HttpSession
+from crude_common.paging import each_page
 
 GRAPH = "https://graph.facebook.com"
 API_VERSION = "v25.0"
@@ -211,17 +212,12 @@ class FacebookSession(HttpSession):
     def iter_edge(self, path, *, params=None, token=None, max_items=None):
         """Yield rows of an edge, following the ``after`` cursor across pages."""
         token = token or self.page_token
-        p = dict(params or {})
-        got = 0
-        while True:
-            resp = self._call("GET", path, token, params=p)
-            for item in resp.get("data", []):
-                yield item
-                got += 1
-                if max_items and got >= max_items:
-                    return
+
+        def fetch(after):
+            resp = self._call("GET", path, token, params={
+                **(params or {}), **({} if after is None else {"after": after})})
             paging = resp.get("paging", {})
-            after = paging.get("cursors", {}).get("after")
-            if not after or not paging.get("next"):
-                return
-            p["after"] = after
+            following = paging.get("cursors", {}).get("after") if paging.get("next") else None
+            return resp.get("data", []), following or None
+
+        yield from each_page(fetch, limit=max_items or None)

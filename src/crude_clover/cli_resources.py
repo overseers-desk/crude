@@ -14,6 +14,8 @@ expanded children) would be rejected.
 
 from __future__ import annotations
 
+import re
+import time
 from typing import List, Optional
 
 import typer
@@ -35,6 +37,7 @@ from crude_common.config import (
 )
 from crude_common.ldif import LdifSink
 from crude_clover.client import PAGE, CloverError
+from crude_clover.orders import SPAN_MS
 from crude_clover.resources import REGISTRY, ms_local
 
 console = Console()
@@ -53,6 +56,26 @@ def _client():
 
 # The epoch-ms fields seen at the top level of Clover's records.
 _STAMPS = ("createdTime", "clientCreatedTime", "modifiedTime", "timestamp", "customerSince")
+
+
+# The lists that by Clover's documentation go back 90 days at most, or cover the latest
+# 90 days of a longer span that was asked for. The answer does not show that it was cut.
+_NINETY_DAYS = ("payments", "refunds", "authorizations")
+
+
+def _note_reach(segment: str, shown: int, filters, fetch_all: bool, limit) -> None:
+    """Say on stderr where a list may have ended before its last record: at a full page,
+    or 90 days back."""
+    note_full_page(shown, PAGE, fetch_all, limit)
+    kind = segment.rsplit("/", 1)[-1]           # employees/<id>/payments are payments too
+    if kind not in _NINETY_DAYS or (not fetch_all and shown >= (limit or PAGE)):
+        return
+    bounds = dict(re.findall(r"^createdTime(>=|<=)(\d+)$", "\n".join(filters or ()), re.M))
+    if int(bounds.get("<=", time.time() * 1000)) - int(bounds.get(">=", 0)) > SPAN_MS:
+        typer.echo(f"Note: Clover's documentation says that it lists 90 days of {kind} at "
+                   "most, so older ones may be missing here. `crude-clover orders list` reads "
+                   "any range of dates, and each order carries its payments and refunds.",
+                   err=True)
 
 
 def _show(rec, output_json: bool, ldif: Optional[LdifSink] = None) -> None:
@@ -135,7 +158,7 @@ def _resource(spec) -> typer.Typer:
         except CloverError as e:
             typer.echo(f"Error fetching {name}: {e}", err=True)
             raise typer.Exit(1)
-        note_full_page(len(items), PAGE, all_, limit)
+        _note_reach(seg, len(items), filter_, every_record(all_, limit), limit)
         # Payments/refunds/credits/cash-events carry createdTime and are
         # post-filtered exactly; the catalog and registry are mutable
         # current-state with no usable audit filter, served flagged.
@@ -265,7 +288,7 @@ def _g_list(
     except CloverError as e:
         typer.echo(f"Error fetching {segment}: {e}", err=True)
         raise typer.Exit(1)
-    note_full_page(len(items), PAGE, all_, limit)
+    _note_reach(segment, len(items), filter_, every_record(all_, limit), limit)
     # An unregistered segment's shape is unknown: post-filter on createdTime
     # when the rows carry it, else serve current-state-flagged.
     if items and all(isinstance(r, dict) and "createdTime" in r for r in items):

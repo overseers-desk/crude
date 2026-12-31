@@ -134,7 +134,8 @@ def test_a_never_updated_booking_is_in_no_update_window(sent, served):
         {"orderNumber": "R-OLD", "dateUpdated": "2024-12-31T00:00:00Z"},
         {"orderNumber": "R-NEVER"},
     ])
-    result = runner.invoke(cli.app, ["booking", "list", "--updated-to", "2025-01-01", "--json"])
+    result = runner.invoke(cli.app, ["booking", "list", "--updated-from", "2024-01-01",
+                                     "--updated-to", "2025-01-01", "--json"])
     assert [b["orderNumber"] for b in json.loads(result.output)] == ["R-OLD"]
 
 

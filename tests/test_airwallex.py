@@ -8,11 +8,15 @@ Mirrors the fake-response style of tests/test_xero.py.
 from __future__ import annotations
 
 import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
+import typer
 
 from crude_airwallex import auth
 from crude_airwallex.client import AirwallexError, AirwallexSession, _items
+from crude_airwallex.core import CoreAPI
+from crude_common.localtime import parse_iso_utc
 
 
 class _FakeResp:
@@ -107,22 +111,6 @@ def test_paginate_follows_camelcase_hasmore(monkeypatch):
     assert seen_pages == [0, 1, 2]
 
 
-def test_paginate_cursor_follows_camelcase_hasmore(monkeypatch):
-    xs = _session()
-    pages = [
-        {"items": [{"id": 1}], "hasMore": True, "page_after": "cur1"},
-        {"items": [{"id": 2}], "hasMore": False},
-    ]
-    seen = []
-
-    def fake(method, url, **kw):
-        seen.append(kw["params"].get("page_after"))
-        return _FakeResp(body=pages[len(seen) - 1])
-
-    monkeypatch.setattr(xs.session, "request", fake)
-    assert [r["id"] for r in xs.paginate_cursor("/x")] == [1, 2]
-
-
 def test_paginate_first_page_only_when_not_all_pages(monkeypatch):
     xs = _session()
     calls = {"n": 0}
@@ -148,22 +136,102 @@ def test_paginate_honours_limit(monkeypatch):
     assert len(out) == 2
 
 
-def test_paginate_cursor_follows_page_after(monkeypatch):
+def test_paginate_cursor_asks_for_each_page_by_its_bookmark(monkeypatch):
     xs = _session()
-    pages = [
-        {"items": [{"id": 1}], "has_more": True, "page_after": "cur1"},
-        {"items": [{"id": 2}], "has_more": False},
-    ]
-    seen_after = []
+    pages = {0: {"items": [{"id": 1}], "page_after": "cur1"},
+             "cur1": {"items": [{"id": 2}], "page_before": "cur0", "page_after": None}}
+    asked = []
 
     def fake(method, url, **kw):
-        seen_after.append(kw["params"].get("page_after"))
-        return _FakeResp(body=pages[len(seen_after) - 1])
+        asked.append(kw["params"])
+        return _FakeResp(body=pages[kw["params"]["page"]])
 
     monkeypatch.setattr(xs.session, "request", fake)
-    out = xs.paginate_cursor("/x")
-    assert [r["id"] for r in out] == [1, 2]
-    assert seen_after == [None, "cur1"]  # second request carried the cursor
+    assert [r["id"] for r in xs.paginate_cursor("/x", params={"currency": "AUD"})] == [1, 2]
+    assert asked == [{"currency": "AUD", "page": 0}, {"currency": "AUD", "page": "cur1"}]
+
+
+# ---- the balance history, by its reference: 7 days at a time between two dates, the last
+# 7 without any, and the whole of it to a call without dates that names a page --------------
+
+
+class _History:
+    """GET /balances/history over one entry an hour, the latest first, 100 to a page."""
+
+    KNOWN = {"currency", "from_post_at", "to_post_at", "page", "page_num", "page_size"}
+
+    def __init__(self, monkeypatch, hours):
+        self.now = datetime.now(timezone.utc)
+        self.entries = [{"posted_at": (self.now - timedelta(hours=h)).isoformat(), "id": h}
+                        for h in range(hours)]
+        self.asked, session = [], _session()
+        monkeypatch.setattr(session.session, "request", self.request)
+        self.core = CoreAPI(session)
+
+    def request(self, _method, url, params=None, **_kw):
+        assert url.endswith("/api/v1/balances/history") and set(params) <= self.KNOWN, params
+        self.asked.append(params)
+        first, last = (parse_iso_utc(params.get(k)) for k in ("from_post_at", "to_post_at"))
+        if first and last:
+            assert last - first <= timedelta(days=7), "time_range_exceed"
+        elif "page" not in params:
+            first, last = self.now - timedelta(days=7), self.now
+        found = [e for e in self.entries if (first is None or parse_iso_utc(e["posted_at"]) >= first)
+                 and (last is None or parse_iso_utc(e["posted_at"]) < last)]
+        start = int(params.get("page", 0))
+        return _FakeResp(body={"items": found[start:start + 100],
+                               "page_after": str(start + 100) if start + 100 < len(found) else None})
+
+    def ago(self, **span):
+        return (self.now - timedelta(**span)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def ids(self, **query):
+        return [entry["id"] for entry in self.core.list_balance_history(**query)]
+
+
+@pytest.fixture
+def history(monkeypatch):
+    return _History(monkeypatch, 60 * 24)
+
+
+def test_the_whole_balance_history_is_more_than_its_last_week(history):
+    assert history.ids(all_pages=True) == list(range(60 * 24))
+
+
+def test_a_range_of_the_balance_history_is_read_a_week_at_a_time(history):
+    got = history.ids(from_=history.ago(days=30), to=history.ago(days=10), all_pages=True)
+    # The bounds are in whole seconds, so the entry of the later one lies a moment past it.
+    assert got == list(range(10 * 24 + 1, 30 * 24 + 1))
+    spans = [(p["from_post_at"], p["to_post_at"]) for p in history.asked if p["page"] == 0]
+    assert len(spans) == 3 and all(a[0] == b[1] for a, b in zip(spans, spans[1:]))
+
+
+def test_the_balance_history_from_a_date_reaches_to_now(history):
+    assert history.ids(from_=history.ago(days=9), all_pages=True) == list(range(9 * 24 + 1))
+
+
+def test_the_balance_history_until_a_date_reaches_to_its_start(history):
+    assert history.ids(to=history.ago(days=50), all_pages=True) == list(range(50 * 24 + 1, 60 * 24))
+
+
+def test_the_balance_history_stops_at_a_page_and_says_so(history, capsys):
+    assert history.ids() == list(range(100))
+    assert "Stopped at 100; there may be more. Pass --all" in capsys.readouterr().err
+    assert history.ids(limit=130) == list(range(130))
+    assert history.ids(from_=history.ago(days=2)) == list(range(2 * 24 + 1))
+    assert capsys.readouterr().err == ""
+
+
+def test_the_balance_history_stops_at_the_cutoff(history, monkeypatch):
+    monkeypatch.setenv("WORLD_AS_OF", history.ago(days=40))
+    assert history.ids(limit=5) == list(range(40 * 24 + 1, 40 * 24 + 6))
+    assert history.ids(from_=history.ago(days=41), all_pages=True) == list(range(40 * 24 + 1, 41 * 24 + 1))
+
+
+def test_the_balance_history_refuses_what_is_not_a_date(history):
+    with pytest.raises(typer.BadParameter, match="--from takes a date"):
+        history.ids(from_="last week")
+    assert history.asked == []
 
 
 def test_401_relogins_once_and_retries_with_new_token(monkeypatch):

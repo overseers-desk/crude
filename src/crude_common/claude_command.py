@@ -45,7 +45,7 @@ allowed-tools: Bash
 
 # crude
 
-crude provides command-line clients for reading and editing your own data on a handful of sites, each through one `crude-<site> <resource> <verb>` grammar. Some sites lack a usable public API and are reached through their internal endpoints; others ride a documented one. Each site is its own binary. Configuration for all of them lives in `~/.config/crude/config.toml` (sections `[atdw]`, `[skal]`, `[rezdy]`, `[deputy]`, `[sonas]`, `[xero]`, `[airwallex]`, `[clover]`, `[facebook]`, `[mautic]`, `[wise]`, `[business-profile]`). Add `--json` to any read command for machine-readable output. A list that stops short of its last record says so on stderr; add `--all` for every record, or `--limit N`.
+crude provides command-line clients for reading and editing your own data on a handful of sites, each through one `crude-<site> <resource> <verb>` grammar. Some sites lack a usable public API and are reached through their internal endpoints; others ride a documented one. Each site is its own binary. Configuration for all of them lives in `~/.config/crude/config.toml` (sections `[atdw]`, `[skal]`, `[rezdy]`, `[deputy]`, `[sonas]`, `[xero]`, `[airwallex]`, `[clover]`, `[facebook]`, `[mautic]`, `[wise]`, `[business-profile]`). Add `--json` to any read command for machine-readable output. A list that stops short of its last record says so on stderr; add `--all` for every record, or `--limit N`. Read stderr after `--all` too: what a service does not serve is named there.
 
 Leave `config.toml` and the cached token files under `$XDG_STATE_HOME/crude/` (default `~/.local/state/crude/`) unread, even to diagnose a failure: what you read stays in the transcript. Check credentials with the site's `status` or `login` command instead (`crude-xero tenants`, `crude-deputy me`; crude-rezdy and crude-sonas have neither, so run a small read).
 
@@ -121,9 +121,9 @@ Product **terms** (`--terms`) and **custom booking questions** are product field
 `booking cancellations` filters by when the cancellation occurred (dateUpdated), not the session date. Use --from/--to with YYYY-MM-DD dates.
 --updated-from / --updated-to on `booking list` apply the same filter to any status.
 Every date typed on `booking list` and `booking cancellations` is the account's operational day (the required `timezone`), converted to the UTC instants Rezdy compares against, so a boundary date is not off by one; a time typed without an offset is account-local too.
-The lower update bound is applied by Rezdy and the upper one on the pages fetched, so add --all when --updated-to (or the cancellations --to) is used alone; --all fetches all pages (default limit is otherwise applied). A never-updated booking is in no update window.
+The lower update bound is applied by Rezdy and the upper one by crude, as the bookings come: --limit counts the bookings inside the window, and with --updated-to (or the cancellations --to) alone every booking may be read, so give a lower bound too where you can. --all fetches all pages (default limit is otherwise applied). A never-updated booking is in no update window.
 `booking list --search` is a slow prefix match on customer names and payment or voucher codes. Rezdy has deprecated finding an order number or an agent code through it: use `booking get <orderno>` for an order and `--source-channel <agent code>` for an agent's bookings. `--product` repeats for several products.
-`resource sessions --from/--to` is a local-time window (a bare date is the whole day); Rezdy returns the sessions that both start and end inside it, at most 100, and does not page (`--offset` does nothing): `--all` (with both bounds) walks the window in date windows. `extra list` shows at most 100 extras and cannot be paged: `--all` searches by each first letter and digit. `--all` on the other lists fetches every page; `export <dir>` writes the whole account to a directory without writing anything to Rezdy (needs `--from/--to` for the sessions).
+`resource sessions --from/--to` is a local-time window (a bare date is the whole day); Rezdy returns the sessions that both start and end inside it, at most 100, and does not page (`--offset` does nothing): `--all` (with both bounds) walks the window in date windows. `extra list` shows at most 100 extras and cannot be paged: `--all` searches by each first letter and digit, and an extra whose name begins with anything else may be missing. `--all` on the other lists fetches every page; `export <dir>` writes the whole account to a directory without writing anything to Rezdy (needs `--from/--to` for the sessions).
 For one day's bookings, give the day as both bounds: `booking list --from 2026-05-25 --to 2026-05-25`. Availability times are local (`YYYY-MM-DD HH:mm:ss`).
 
 ## crude-deputy (deputy.com)
@@ -281,7 +281,7 @@ Airwallex global payments and transactions over the official REST API. Credentia
     crude-airwallex login                                   # confirm credentials, report token expiry
     crude-airwallex account get
     crude-airwallex balance current
-    crude-airwallex balance history [--currency] [--from] [--to] [--limit]
+    crude-airwallex balance history [--currency] [--from] [--to] [--limit] [--all]
     crude-airwallex transaction list [--currency] [--status] [--from] [--to] [--all] [--limit]
     crude-airwallex transaction get <id>
     crude-airwallex beneficiary list|get|create|update|delete
@@ -302,7 +302,7 @@ AP Clover POS over the documented REST API. A static Bearer token in `[clover]` 
     crude-clover catalog dump -o PATH.json
     crude-clover flatten PATH.jsonl --catalog PATH.json -o PATH.csv [--tz IANA]
 
-`orders list` writes JSONL (one Order per line) with line items, modifications, payments, and refunds expanded; it slices the range by local day and splits further if a window exceeds Clover's 10000-offset cap. The category dimension is not on line items, so `catalog dump` exposes each item's raw Clover category for `flatten` to join. `flatten` renders the orders into the legacy Square item-level CSV column shape (one row per line item, plus one negative-Net Sales row per refund), so an analysis built on Square exports can read Clover data; `Category` carries the raw Clover category, and mapping it into report buckets is the analysis's job. `--tz` defaults to the config's `timezone` (else Australia/Brisbane) and sets both the date bounds and the local Date/Time columns.
+`orders list` writes JSONL (one Order per line) with line items, modifications, payments, and refunds expanded; it slices the range by local day and halves a window until it fits in one answer, so none is read in pages. `payments list` and `refunds list` reach 90 days back at most, by Clover's documentation; `orders list` reads any dates, with each order's payments and refunds. The category dimension is not on line items, so `catalog dump` exposes each item's raw Clover category for `flatten` to join. `flatten` renders the orders into the legacy Square item-level CSV column shape (one row per line item, plus one negative-Net Sales row per refund), so an analysis built on Square exports can read Clover data; `Category` carries the raw Clover category, and mapping it into report buckets is the analysis's job. `--tz` defaults to the config's `timezone` (else Australia/Brisbane) and sets both the date bounds and the local Date/Time columns.
 
 ## crude-facebook (graph.facebook.com)
 

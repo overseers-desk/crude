@@ -14,7 +14,7 @@ from datetime import timezone
 
 from crude_common import asof
 from crude_common.output import note_full_page
-from crude_common.paging import every_record
+from crude_common.paging import each_page, every_record
 from crude_xero.client import XeroError, _extract_list
 
 BASE = "accounting"
@@ -461,23 +461,18 @@ class AccountingAPI:
         if every_record(False, limit):
             all_pages, limit = True, None
         self._require_journals_scope()
-        results = []
-        cursor = offset
-        while True:
-            params = {"offset": cursor} if cursor is not None else None
-            chunk = _extract_list(self.session._get(BASE, "Journals", params=params))
-            results.extend(chunk)
-            if limit is not None and len(results) >= limit:
-                break
-            if len(chunk) < PAGE_SIZE:
-                break
-            cursor = chunk[-1].get("JournalNumber")
-            if cursor is None:
-                break
-            if limit is None and not all_pages:
-                note_full_page(len(chunk), PAGE_SIZE, all_pages, limit)
-                break
-        results = results[:limit] if limit is not None else results
+
+        def fetch(after):
+            after = offset if after is None else after
+            chunk = _extract_list(self.session._get(
+                BASE, "Journals", params=None if after is None else {"offset": after}))
+            return chunk, chunk[-1].get("JournalNumber") if len(chunk) >= PAGE_SIZE else None
+
+        if limit is None and not all_pages:
+            results, _following = fetch(None)
+            note_full_page(len(results), PAGE_SIZE, all_pages, limit)
+        else:
+            results = list(each_page(fetch, limit=limit))
         # Journals are append-only with a CreatedDateUTC: the one exact as-of
         # surface in the whole product. Post-filter, nothing to flag.
         return asof.bound_records(results, "CreatedDateUTC", what="journal")

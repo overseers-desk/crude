@@ -3,6 +3,7 @@
 import json
 import sys
 from datetime import date, datetime, time, timedelta, timezone as _utc
+from itertools import islice
 from typing import Callable, List, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -24,7 +25,7 @@ from crude_common.config import (
 from crude_common.ldif import LdifSink, PersonMap
 from crude_common.localtime import format_local, localize, parse_iso_utc
 from crude_common.output import emit_list, emit_record, note_full_page
-from crude_common.paging import every_record, read_list, walk
+from crude_common.paging import each, every_record, read_list, walk
 from crude_common.writeio import do_write, merge_update, read_data
 
 app = typer.Typer(
@@ -204,10 +205,42 @@ def _first_item(booking: dict) -> dict:
     return items[0] if items else {}
 
 
-def _read(fetch, page: int, fetch_all: bool, limit: Optional[int], offset: int = 0) -> list:
-    """read_list over Rezdy, which fills a page of 100 whenever it has the records."""
-    return read_list(fetch, page, fetch_all=fetch_all, limit=limit, offset=offset,
-                     short_page_ends=True)
+def _read(fetch, page: int, fetch_all: bool, limit: Optional[int], offset: int = 0,
+          keep=None) -> list:
+    """read_list over Rezdy, which fills a page of 100 whenever it has the records.
+
+    ``keep`` is a condition that Rezdy cannot be given. It is applied as the records
+    come, so that ``page`` and ``limit`` count the ones that meet it.
+    """
+    if keep is None:
+        return read_list(fetch, page, fetch_all=fetch_all, limit=limit, offset=offset,
+                         short_page_ends=True)
+    wanted = None if every_record(fetch_all, limit) else page if limit is None else limit
+    records = each(fetch, offset=0 if fetch_all else offset, short_page_ends=True)
+    items = list(islice(filter(keep, records), wanted))
+    note_full_page(len(items), page, fetch_all, limit)
+    return items
+
+
+def _note_a_hundred(items: list, what: str) -> None:
+    """Say on stderr that a list of 100 may go on. Rezdy cuts off there the lists it does
+    not page, and nothing shows whether this is one of them."""
+    if len(items) >= 100:
+        typer.echo(f"Note: {len(items)} {what} came back. Rezdy cuts some lists off at 100 "
+                   "without a word, so there may be more.", err=True)
+
+
+def _updated_by(until: Optional[str], since: Optional[str]):
+    """The condition that a booking was last updated by ``until``, or None for no such
+    bound. Rezdy takes only a lower one. A booking never updated carries no dateUpdated
+    and is outside any update window."""
+    if not until:
+        return None
+    if not since:
+        typer.echo("Rezdy takes no upper bound on updates, so the bookings are read until "
+                   "the list is full, or to the last one. A lower bound makes that shorter.",
+                   err=True)
+    return lambda booking: bool(booking.get("dateUpdated")) and booking["dateUpdated"] <= until
 
 
 # ----------------------------------------------------------------------
@@ -349,6 +382,7 @@ def product_pickups(
     except Exception as e:
         typer.echo(f"Error fetching pickups: {e}", err=True)
         raise typer.Exit(1)
+    _note_a_hundred(items, "pickups")
     items = asof.current_state(items, "product pickups")
     emit_list(items, [
         ("Name", "locationName"),
@@ -403,23 +437,21 @@ def list_availability(
     try:
         codes = list(client.product_names()) if all_products else list(dict.fromkeys(product))
         items, longest = [], 0
+        fetch_all = fetch_all or all_products
+        wanted = None if every_record(fetch_all, limit) else 100 if limit is None else limit
         for code in codes:
-            if all_products or every_record(fetch_all, limit):
-                sessions = client.all_availability(
-                    code, from_, to, min_availability=min_availability)
-            else:
-                sessions = walk(
-                    lambda count, start: client.list_availability(
-                        code, from_, to, min_availability=min_availability,
-                        limit=count, offset=start),
-                    AVAILABILITY_PAGE, offset=offset, limit=100 if limit is None else limit,
-                    short_page_ends=True)
+            sessions = walk(
+                lambda count, start, code=code: client.list_availability(
+                    code, from_, to, min_availability=min_availability,
+                    limit=count, offset=start),
+                AVAILABILITY_PAGE, offset=0 if fetch_all else offset, limit=wanted,
+                short_page_ends=True)
             items.extend(sessions)
             longest = max(longest, len(sessions))
     except Exception as e:
         typer.echo(f"Error fetching availability: {e}", err=True)
         raise typer.Exit(1)
-    note_full_page(longest, 100, fetch_all or all_products, limit)
+    note_full_page(longest, 100, fetch_all, limit)
     items = asof.current_state(items, "availability (seat counts are live values)")
     if not output_json and len(codes) == 1:
         # Confirm which product the code names, resolving best-effort.
@@ -567,16 +599,12 @@ def list_bookings(
     try:
         items = _read(
             lambda count, start: client.list_bookings(limit=count, offset=start, **kwargs),
-            20, fetch_all, limit, offset)
+            20, fetch_all, limit, offset,
+            keep=_updated_by(asof.clamp_upper_iso(changed_to) if changed_to else None,
+                             changed_from))
     except Exception as e:
         typer.echo(f"Error fetching bookings: {e}", err=True)
         raise typer.Exit(1)
-
-    # Rezdy has no upper update bound, so this one is checked here. A booking
-    # never updated carries no dateUpdated and is outside any update window.
-    if changed_to:
-        hi = asof.clamp_upper_iso(changed_to)
-        items = [b for b in items if b.get("dateUpdated") and b["dateUpdated"] <= hi]
 
     # Belt and braces on creation, plus the mutated-after-cutoff flag.
     items = asof.bound_records(items, "dateCreated", "dateUpdated", what="booking")
@@ -622,8 +650,8 @@ def list_cancellations(
     """List cancelled bookings, filtered by when the cancellation occurred.
 
     --from and --to filter against the cancellation date (dateUpdated), not the
-    session date. --from is applied by Rezdy, so every page is in range; --to is
-    applied here, to the pages fetched, so add --all when using --to alone.
+    session date. --from is applied by Rezdy. --to is applied here as the bookings
+    come, so with --to alone every cancellation may be read to find the ones shown.
     """
     config = read_config(find_config())
     client = _make_client(config)
@@ -633,22 +661,19 @@ def list_cancellations(
     if lo:
         asof.check_window_start(lo, "--from")
 
+    # A cancellation is dated by when it occurred (dateUpdated); one that
+    # occurred after the cutoff had not happened in the bounded world, so the
+    # upper filter is clamped to the bound (and applied even with no --to).
+    hi = asof.clamp_upper_iso(typed_hi)
     try:
         items = _read(
             lambda count, start: client.list_bookings(
                 order_status="CANCELLED", updated_since=_second_before(lo),
                 limit=count, offset=start),
-            100, fetch_all, limit)
+            100, fetch_all, limit, keep=_updated_by(hi, lo))
     except Exception as e:
         typer.echo(f"Error fetching cancellations: {e}", err=True)
         raise typer.Exit(1)
-
-    # A cancellation is dated by when it occurred (dateUpdated); one that
-    # occurred after the cutoff had not happened in the bounded world, so the
-    # upper filter is clamped to the bound (and applied even with no --to).
-    hi = asof.clamp_upper_iso(typed_hi)
-    if hi:
-        items = [b for b in items if b.get("dateUpdated") and b["dateUpdated"] <= hi]
 
     items = asof.bound_records(items, "dateCreated", what="cancellation")
 
@@ -877,7 +902,7 @@ def delete_customer(
 @extra_app.command("list")
 def list_extras(
     search: Optional[str] = typer.Option(None, "--search", help="Filter by extra name (a prefix, any case); omit for all."),
-    fetch_all: bool = typer.Option(False, "--all", help="Reach every extra: Rezdy answers at most 100 and has no paging, so each first letter and digit is searched in turn (about 40 requests)."),
+    fetch_all: bool = typer.Option(False, "--all", help="Reach past Rezdy's 100, which it does not page: each first letter and digit is searched in turn (about 40 requests)."),
     output_json: bool = typer.Option(False, "--json", help="Print raw JSON instead of a table."),
 ):
     """List extras (add-ons).
@@ -902,6 +927,10 @@ def list_extras(
     elif not fetch_all and len(items) >= EXTRA_CAP:
         typer.echo(f"Note: Rezdy lists at most {EXTRA_CAP} extras and has no paging, so this list "
                    "may be cut short; add --all to reach the rest.", err=True)
+    elif fetch_all and len(items) >= EXTRA_CAP:
+        typer.echo("Note: --all gets past Rezdy's 100 by searching each letter and digit in turn. An "
+                   "extra whose name has something else there, such as a space, an accent or a "
+                   "sign, may be missing.", err=True)
     items = asof.current_state(items, "extras")
     emit_list(items, [
         ("ID", "id"),
@@ -988,6 +1017,7 @@ def list_pickup_lists(
     except Exception as e:
         typer.echo(f"Error fetching pickup lists: {e}", err=True)
         raise typer.Exit(1)
+    _note_a_hundred(items, "pickup lists")
     items = asof.current_state(items, "pickup lists")
     emit_list(items, [
         ("ID", "id"),
@@ -1177,6 +1207,7 @@ def list_rates(
     except Exception as e:
         typer.echo(f"Error fetching rates: {e}", err=True)
         raise typer.Exit(1)
+    _note_a_hundred(items, "rates")
     items = asof.current_state(items, "rates")
     emit_list(items, [
         ("Rate ID", "rateId"),
@@ -1264,7 +1295,7 @@ def resource_sessions(
     resource_id: str = typer.Argument(..., help="Resource id."),
     from_: Optional[str] = typer.Option(None, "--from", help="Window start, a local day or time (YYYY-MM-DD or 'YYYY-MM-DD HH:mm:ss')."),
     to: Optional[str] = typer.Option(None, "--to", help="Window end, a local day or time (a bare date runs to the end of that day)."),
-    limit: int = typer.Option(100, "--limit", help="Maximum number of results (Rezdy returns at most 100, whatever this says)."),
+    limit: Optional[int] = typer.Option(None, "--limit", help="Maximum number of results (100 at most without --all, which is all that Rezdy answers)."),
     offset: int = typer.Option(0, "--offset", help="Ignored by Rezdy on this list; use --all to get past 100."),
     fetch_all: bool = typer.Option(False, "--all", help="Walk the window in date windows (months, halved where one returns 100) and keep each session once. Needs --from and --to; ignores --limit and --offset."),
     output_json: bool = typer.Option(False, "--json", help="Print raw JSON instead of a table."),
@@ -1280,6 +1311,8 @@ def resource_sessions(
     start_local = _local_bound(from_, end=False)
     end_local = _local_bound(to, end=True)
     gaps = []
+    if every_record(False, limit):
+        limit = None
     if fetch_all:
         if not (start_local and end_local):
             typer.echo("Error: --all needs both --from and --to, the window to walk.", err=True)
@@ -1299,8 +1332,7 @@ def resource_sessions(
         else:
             items = client.list_resource_sessions(
                 resource_id, start_time_local=start_local, end_time_local=end_local,
-                limit=limit, offset=offset,
-            )
+                limit=limit or 100, offset=offset)
     except Exception as e:
         typer.echo(f"Error fetching resource sessions: {e}", err=True)
         raise typer.Exit(1)
@@ -1308,9 +1340,10 @@ def resource_sessions(
         if offset:
             typer.echo("Note: Rezdy ignores --offset on this list; add --all to walk past 100.",
                        err=True)
-        if len(items) >= 100:
+        if len(items) >= 100 and (limit is None or limit > len(items)):
             typer.echo("Note: Rezdy answers at most 100 sessions here, so there may be more; "
                        "narrow the window or add --all.", err=True)
+        items = items[:limit]       # Rezdy may answer with more than the limit
     items = asof.current_state(items, "resource sessions")
     emit_list(items, [
         ("Session ID", "id"),
@@ -1341,6 +1374,7 @@ def resource_for_session(
     except Exception as e:
         typer.echo(f"Error fetching session resources: {e}", err=True)
         raise typer.Exit(1)
+    _note_a_hundred(items, "resources")
     items = asof.current_state(items, "session resources")
     emit_list(items, [
         ("ID", "id"),

@@ -29,7 +29,7 @@ from crude_common.config import s, site_timezone
 from crude_common.localtime import format_local, localize
 from crude_common.output import emit_list, emit_record, note_full_page
 from crude_common.paging import every_record
-from crude_mautic.client import MauticError, unescape_results
+from crude_mautic.client import PAGE, MauticError, unescape_results
 
 # Records a plain list fetches.
 LIST_LIMIT = 25
@@ -256,7 +256,10 @@ def contact_list(
 ):
     sess = _session()
     params = {"search": search} if search else {}
-    params["orderBy"] = "date_added"
+    # Contacts imported together were added in the same second and have no order between
+    # them. Where more than one page is read, the id, which grows with it, stands in.
+    whole = every_record(fetch_all, limit) or asof.active()
+    params["orderBy"] = "id" if whole or (limit or 0) > PAGE else "date_added"
     params["orderByDir"] = "DESC"
     try:
         items = _fetch(sess, "/contacts", "contacts", fetch_all, limit, params=params,

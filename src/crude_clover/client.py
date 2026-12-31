@@ -19,7 +19,7 @@ import time
 
 from crude_common import asof
 from crude_common.httpapi import HttpSession
-from crude_common.paging import record_key
+from crude_common.paging import each
 
 # AP production base. EU/US/sandbox bases reject AP tokens with HTTP 401; only
 # the dashboard region that issued the token matters, not the caller's location.
@@ -106,29 +106,22 @@ class CloverSession(HttpSession):
         instead (see OrdersAPI). A row that a new one pushes on to the next page
         is given once.
         """
-        offset, seen = 0, set()
-        while True:
-            params = [("limit", PAGE), ("offset", offset)]
-            if expand:
-                params.append(("expand", expand))
-            for f in filters or []:
-                params.append(("filter", f))
-            elems = self.get(path, params=params).get("elements", [])
-            for elem in elems:
-                key = record_key(elem)
-                if key not in seen:
-                    seen.add(key)
-                    yield elem
-            if len(elems) < PAGE:
-                return
-            offset += PAGE
+        def fetch(count, offset):
             if offset >= OFFSET_CAP:
                 print(
                     f"WARNING: stopped at {OFFSET_CAP} rows of {path}, the most that Clover "
                     "lists; there may be more.",
                     file=sys.stderr,
                 )
-                return
+                return []
+            params = [("limit", count), ("offset", offset)]
+            if expand:
+                params.append(("expand", expand))
+            for f in filters or []:
+                params.append(("filter", f))
+            return self.get(path, params=params).get("elements", [])
+
+        yield from each(fetch, PAGE, short_page_ends=True)
 
 
 class CloverClient:

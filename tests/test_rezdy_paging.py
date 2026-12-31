@@ -40,7 +40,7 @@ def api(monkeypatch):
 def run(*args):
     result = runner.invoke(cli.app, list(args))
     assert result.exit_code == 0, result.output
-    return json.loads(result.output)
+    return json.loads(result.output[result.output.index("["):])     # past the notes, on stderr
 
 
 def products(n):
@@ -305,6 +305,13 @@ def test_extra_list_all_reaches_every_extra_by_prefix(api):
     assert all(set(c[2]) == {"searchString"} for c in api.calls)
 
 
+@pytest.mark.parametrize("n, noted", [(99, False), (230, True)])
+def test_extra_list_all_says_which_extras_it_cannot_reach(api, n, noted):
+    api.extras = extras(n)
+    result = runner.invoke(cli.app, ["extra", "list", "--all"])
+    assert ("such as a space, an accent" in " ".join(result.output.split())) is noted
+
+
 def test_extra_list_all_with_a_search_walks_inside_it(api):
     api.extras = extras(230)
     got = run("extra", "list", "--all", "--search", "a", "--json")
@@ -323,3 +330,62 @@ def test_all_extras_reports_a_prefix_it_cannot_split(api):
     api.extras = [{"id": i, "name": "z" * 12, "price": 1} for i in range(1, 150)]
     walked, capped = api.client.all_extras()
     assert capped and capped[0].startswith("z")
+
+
+# ---- a bound that Rezdy does not take, and lists it cuts off without a word ----
+
+
+def updated(n, of=300):
+    """``of`` bookings, the first ``n`` of them updated too late for the window."""
+    return [{"orderNumber": f"R{i:03d}", "id": i, "status": "CANCELLED",
+             "dateUpdated": "2026-03-01T00:00:00Z" if i < n else "2026-01-15T00:00:00Z"}
+            for i in range(of)]
+
+
+@pytest.mark.parametrize("command", [
+    ["booking", "list", "--updated-to", "2026-01-31"],
+    ["booking", "cancellations", "--to", "2026-01-31"],
+])
+def test_a_limit_counts_the_bookings_inside_the_window(api, command):
+    api.bookings = updated(200)
+    assert len(run(*command, "--limit", "50", "--json")) == 50
+    assert len(run(*command, "--all", "--json")) == 100
+    result = runner.invoke(cli.app, command)
+    page = 20 if command[1] == "list" else 100
+    assert f"Stopped at {page}; there may be more" in result.output
+    assert "Rezdy takes no upper bound on updates" in result.output
+
+
+def test_a_window_with_a_lower_bound_needs_no_warning(api):
+    api.bookings = updated(0, of=5)
+    result = runner.invoke(cli.app, ["booking", "list", "--updated-from", "2026-01-01",
+                                     "--updated-to", "2026-01-31"])
+    assert "no upper bound" not in result.output and "Stopped" not in result.output
+
+
+def test_all_products_means_those_past_the_first_hundred_too(api):
+    api.products = products(130)
+    api.availability = {p["productCode"]: [session(i, "2026-05-01 09:00:00", product=p["productCode"])]
+                        for i, p in enumerate(api.products)}
+    got = run("availability", "list", "--all-products", "--from", "2026-05-01",
+              "--to", "2026-05-02", "--json")
+    assert {row["productCode"] for row in got} == {p["productCode"] for p in api.products}
+
+
+def test_resource_sessions_keep_to_the_limit(api):
+    api.sessions_by_resource["7"] = [
+        session(i, "2026-05-01 09:00:00", "2026-05-01 10:00:00") for i in range(80)]
+    window = ["resource", "sessions", "7", "--from", "2026-05-01", "--to", "2026-05-02"]
+    assert len(run(*window, "--limit", "5", "--json")) == 5
+    assert len(run(*window, "--json")) == 80
+
+
+@pytest.mark.parametrize("command, held", [
+    (["resource", "for-session", "--session", "9"], "session_resources"),
+    (["rate", "list"], "rates"), (["pickup-list", "list"], "pickup_lists"),
+])
+def test_a_list_of_a_hundred_that_rezdy_does_not_page_may_go_on(api, command, held):
+    for n, noted in ((99, False), (100, True)):
+        setattr(api, held, [{"id": i, "rateId": i, "name": str(i)} for i in range(n)])
+        result = runner.invoke(cli.app, command)
+        assert result.exit_code == 0 and ("there may be more" in result.output) is noted

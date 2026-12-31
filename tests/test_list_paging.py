@@ -9,6 +9,7 @@ Rezdy lists that do not page are in test_rezdy_paging.py. Every record is made u
 """
 
 import json
+import re
 import time
 from collections import namedtuple
 from types import SimpleNamespace
@@ -29,7 +30,7 @@ def answer(body):
 def cut(rows, start, size):
     """(the page of ``size`` rows from ``start``, where the next one starts or None)."""
     page = rows[start:start + size]
-    following = start + len(page)
+    following = start + (len(page) or size)
     return page, following if following < len(rows) else None
 
 
@@ -154,7 +155,10 @@ def airwallex(monkeypatch, rows):
     sess = AirwallexSession("acct", "id", "key", base="https://airwallex.example.com",
                             token={"token": "TOKEN", "expires_at": time.time() + 9999})
 
-    def request(_method, _url, params=None, **_kw):
+    def request(_method, url, params=None, **_kw):
+        if url.endswith("/balances/history"):
+            page, following = cut(rows, int(params["page"]), 100)
+            return answer({"items": page, "page_after": following and str(following)})
         size = params["page_size"]
         page, following = cut(rows, params["page_num"] * size, size)
         return answer({"items": page, "has_more": following is not None})
@@ -182,12 +186,21 @@ def xero(monkeypatch, rows):
     from crude_xero import cli
     from crude_xero.client import XeroClient, XeroSession
 
-    sess = XeroSession("acct", "id", {"access_token": "TOKEN", "expires_at": time.time() + 9999},
-                       tenant_id="TENANT")
+    sess = XeroSession("acct", "id", {"access_token": "TOKEN", "expires_at": time.time() + 9999,
+                                      "scope": "accounting.journals.read"}, tenant_id="TENANT")
 
     def request(_method, url, params=None, **_kw):
         asked = params or {}
         number = asked.get("page", 1)
+        if url.endswith("/Files"):
+            return answer({"TotalCount": len(rows), "Items": cut(
+                rows, (number - 1) * asked["pagesize"], asked["pagesize"])[0]})
+        if url.endswith("/Employees"):
+            return answer({"Status": "OK", "Employees": cut(rows, (number - 1) * 100, 100)[0]})
+        if url.endswith("/Journals"):
+            numbered = [{**row, "JournalNumber": row["id"] + 1} for row in rows]
+            return answer({"Journals": [
+                row for row in numbered if row["JournalNumber"] > asked.get("offset", 0)][:100]})
         if "/api.xro/" in url:
             return answer({"Status": "OK", "Contacts": cut(rows, (number - 1) * 100, 100)[0]})
         size = asked.get("pageSize", 10)
@@ -267,6 +280,7 @@ LISTS = [
     List(mautic, "campaign list", 25),
     List(mautic, "email list", 25),
     List(airwallex, "transaction list", 100),
+    List(airwallex, "balance history", 100),
     List(airwallex, "beneficiary list", 100),
     List(airwallex, "transfer list", 100),
     List(airwallex, "conversion list", 100),
@@ -279,6 +293,9 @@ LISTS = [
     List(clover, "customers list", 100),
     List(clover, "resource list tax_rates", 100),
     List(xero, "contact list", 100),
+    List(xero, "journal list", 100),
+    List(xero, "file list", 100),
+    List(xero, "pay-employee list", 100),
     List(xero, "asset list", 10),
     List(xero, "project list", 10),
     List(xero, "task list --project P", 10),
@@ -311,13 +328,13 @@ def listing(request, monkeypatch, tmp_path, capsys):
     case = request.param
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
 
-    def app_over(n, newer=None):
+    def app_over(n, newer=None, kind=list):
         """The app over ``n`` records, ``newer`` the one stamped later than the others."""
-        return case.api(monkeypatch, [{case.key: i, **(_stamps(i == newer) if newer else {})}
-                                      for i in range(n)])
+        return case.api(monkeypatch, kind({case.key: i, **(_stamps(i == newer) if newer else {})}
+                                          for i in range(n)))
 
-    def run(n, *flags, newer=None):
-        app = app_over(n, newer)
+    def run(n, *flags, newer=None, kind=list):
+        app = app_over(n, newer, kind)
         app([*case.argv.split(), *flags, "--json"], standalone_mode=False)
         out, err = capsys.readouterr()
         return [record[case.key] for record in json.loads(out)], err
@@ -381,6 +398,45 @@ def test_a_bound_does_not_hide_that_a_list_stopped(listing, monkeypatch):
     assert f"Stopped at {page}; there" in err
 
 
+class Growing(list):
+    """Records that take a new one at the front each time a page is read."""
+
+    def __getitem__(self, at):
+        page = list.__getitem__(self, at)
+        if isinstance(at, slice) and len(self) < 5000:
+            self.insert(0, {**self[-1], **{k: 9000 + len(self) for k in ("id", "Id", "_id", "productCode", "projectId") if k in self[-1]}})
+        return page
+
+
+class Stuck(list):
+    """Records whose first page is all there is to be had, however far on one asks."""
+
+    def __getitem__(self, at):
+        self.reads = getattr(self, "reads", 0) + 1
+        assert self.reads < 60, "the walk does not end"
+        return list.__getitem__(self, slice(0, at.stop - at.start) if isinstance(at, slice) else at)
+
+
+# The stand-ins of these four lists read their records at once, and not a page at a time.
+page_by_page = pytest.mark.parametrize("listing", [
+    case for case in LISTS
+    if not case.argv.startswith(("supplier", "activity", "availability", "journal"))
+], indirect=True, ids=lambda case: f"{case.api.__name__} {case.argv}")
+
+
+@page_by_page
+def test_a_record_that_comes_in_meanwhile_is_not_listed_twice(listing):
+    n = 2 * listing.case.page + 10
+    shown, _err = listing.run(n, "--all", kind=Growing)
+    assert len(set(shown)) == len(shown) and set(range(n)) <= set(shown)
+
+
+@page_by_page
+def test_a_server_that_gives_one_page_for_ever_does_not_hold_the_walk(listing):
+    shown, _err = listing.run(1500, "--all", kind=Stuck)
+    assert 0 < len(shown) < 1500
+
+
 def test_a_list_shorter_than_a_page_is_whole(listing):
     n = listing.case.page - 1
     shown, err = listing.run(n)
@@ -425,13 +481,153 @@ def test_a_walk_takes_a_short_page_for_the_last_only_when_told_to():
     assert asked == [(5, 0), (5, 5)]
 
 
-def test_a_walk_asks_for_no_more_than_its_limit():
+def test_a_walk_asks_first_for_no_more_than_its_limit_and_then_for_whole_pages():
     from crude_common.paging import walk
 
     rows = [{"id": i} for i in range(20)]
     fetch, asked = _counted(lambda count, offset: rows[offset:offset + count])
+    assert walk(fetch, 5, offset=2, limit=3) == rows[2:5]
     assert walk(fetch, 5, offset=2, limit=7) == rows[2:9]
-    assert asked == [(5, 2), (2, 7)]
+    assert asked == [(3, 2), (5, 2), (5, 7)]
+
+
+def test_a_walk_of_named_pages_ends_where_it_would_go_round():
+    from crude_common.paging import each_page
+
+    def walked(pages, **options):
+        asked = []
+
+        def fetch(mark):
+            asked.append(mark)
+            assert len(asked) < 9, "the walk does not end"
+            return pages[mark]
+
+        return list(each_page(fetch, **options))
+
+    ring = {None: ([1, 2], "a"), "a": ([], "b"), "b": ([2, 3], "c"), "c": ([], "b")}
+    assert walked(ring) == [1, 2, 3]
+    assert walked(ring, limit=1) == [1]
+    assert walked({None: ([1], "a"), "a": ([1], "b"), "b": ([1], "a")}) == [1]
+    assert walked({None: ([], "a"), "a": ([], "a")}) == []
+
+
+class Gap(list):
+    """Records whose second page comes back empty, with a third one named after it."""
+
+    def __getitem__(self, at):
+        page = list.__getitem__(self, at)
+        return [] if isinstance(at, slice) and at.start == len(page) else page
+
+
+@pytest.mark.parametrize("api, argv, page", [
+    (facebook, "post list", 25), (business_profile, "review list -l accounts/1/locations/2", 50),
+], ids=("facebook", "business"))
+def test_an_empty_page_is_not_the_last_where_another_is_named(monkeypatch, capsys, api, argv, page):
+    app = api(monkeypatch, Gap({"id": i} for i in range(4 * page)))
+    shown = [record["id"] for record in _json(capsys, app, *argv.split(), "--all")]
+    assert shown == [*range(page), *range(2 * page, 4 * page)]
+
+
+# ---- what is asked of the server ------------------------------------------------
+
+
+@pytest.fixture
+def asked(monkeypatch, tmp_path, capsys):
+    """Run a command line over an API: (what it was asked, as text; the records shown)."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    real = monkeypatch.setattr
+
+    def run(api, argv, rows):
+        log = []
+
+        def spying(target, name, value, **kw):
+            if name in ("request", "post"):
+                inner = value
+
+                def value(*a, **k):
+                    log.append(json.dumps([a, k], default=str))
+                    return inner(*a, **k)
+            real(target, name, value, **kw)
+
+        patch = SimpleNamespace(setattr=spying, setenv=monkeypatch.setenv)
+        api(patch, rows)([*argv.split(), "--json"], standalone_mode=False)
+        return log, json.loads(capsys.readouterr().out)
+
+    return run
+
+
+@pytest.mark.parametrize("api, argv", [
+    (atdw, "listing list"), (atdw, "listing list --scope all"),
+    (skal, "member list"), (skal, "member list --city Hobart"), (skal, "benefit list"),
+    (rezdy, "product list"), (rezdy, "customer list"), (rezdy, "booking list"),
+    (rezdy, "category list"), (rezdy, "category products 7"), (rezdy, "resource list"),
+    (rezdy, "voucher list"),
+    (rezdy, "availability list --product P --from 2026-05-25 --to 2026-05-26"),
+], ids=lambda v: getattr(v, "__name__", v))
+def test_an_offset_is_where_the_list_starts(asked, api, argv):
+    def rows():
+        return [{"id": i, "productCode": f"P{i}"} for i in range(30)]
+
+    for flags, first, count in (("--offset 7", 7, None), ("--offset 7 --limit 3", 7, 3),
+                                ("--offset 7 --all", 0, 30), ("--offset 7 --limit 0", 7, 23)):
+        _log, shown = asked(api, f"{argv} {flags}", rows())
+        assert shown[0]["id"] == first and (count is None or len(shown) == count), flags
+
+
+@pytest.mark.parametrize("api, argv, sent", [
+    (atdw, "listing list --type tour --city Hobart", ['"listingType": "tour"', '"Hobart"']),
+    (skal, "event list", ['"date_begin DESC, id DESC"']),
+    (skal, "member list --email a@b.c", ['["work_email", "=", "a@b.c"]']),
+    (rezdy, "customer list --search ann", ['"search": "ann"']),
+    (rezdy, "voucher list --search V1", ['"search": "V1"']),
+    (rezdy, "availability list --product P --from 2026-05-25 --to 2026-05-26 --min-availability 2",
+     ['"minAvailability": 2']),
+    (deputy, "roster list --from 2026-05-01 --area 3 --employee 4",
+     ['"OperationalUnit"', '"Employee"', '"2026-05-01', '"sort": {"Date": "asc"}']),
+    (deputy, "resource query Memo --start 7", ['"start": 7']),
+    (deputy, "resource query Memo --start 7 --all", ['"start": 0', '"sort": {"Id": "asc"}']),
+    (deputy, "resource list Memo --start 7 --all", ['"start": 0', '"sort": {"Id": "asc"}']),
+    (deputy, "resource query Memo --sort Title:desc --all", ['"sort": {"Title": "desc"}']),
+    (mautic, "contact list --search a@b.c", ['"search": "a@b.c"', '"orderBy": "date_added"']),
+    (mautic, "contact list --limit 50", ['"orderBy": "date_added"']),
+    (mautic, "contact list --limit 250", ['"orderBy": "id"']),
+    (mautic, "contact list --all", ['"orderBy": "id"']),
+    (facebook, "post list --scheduled", ["/scheduled_posts"]),
+    (xero, "contact list --where Name==1 --order Name", ['"where": "Name==1"', '"order": "Name"']),
+    (clover, "items list --filter name=Coffee", ['["filter", "name=Coffee"]']),
+    (clover, "resource list tax_rates --filter name=GST", ['["filter", "name=GST"]']),
+], ids=lambda v: getattr(v, "__name__", v) if not isinstance(v, list) else "")
+def test_filters_and_orders_reach_the_server(asked, api, argv, sent):
+    log, _shown = asked(api, argv, [{"id": 1, "Id": 1, "productCode": "P"}])
+    escaped = [text.replace('\\"', '"') for text in log]
+    assert any(all(part in text for part in sent) for text in escaped), escaped
+
+
+def test_reviews_can_be_kept_to_those_without_a_reply(asked):
+    rows = [{"id": i, **({"reviewReply": {"comment": "Thanks"}} if i % 2 else {})} for i in range(6)]
+    _log, shown = asked(business_profile, "review list -l accounts/1/locations/2 --unreplied", rows)
+    assert [r["id"] for r in shown] == [0, 2, 4]
+
+
+def test_every_roster_is_read_by_id_and_shown_by_date(asked):
+    rows = [{"Id": i, "Date": f"2026-05-{28 - i % 28:02d}"} for i in range(60)]
+    log, shown = asked(deputy, "roster list --all", rows)
+    assert '"sort": {"Id": "asc"}' in log[0]
+    assert [(r["Date"], r["Id"]) for r in shown] == sorted((r["Date"], r["Id"]) for r in rows)
+
+
+def test_every_skal_club_is_listed(asked):
+    _log, shown = asked(skal, "club list", [{"id": i} for i in range(130)])
+    assert len(shown) == 130
+
+
+@pytest.mark.parametrize("api, argv", [
+    (airwallex, "transaction list"), (xero, "contact list"), (xero, "project list"),
+    (wise, "transfer list"), (mautic, "form list"), (clover, "items list"), (deputy, "area list"),
+], ids=lambda v: getattr(v, "__name__", v))
+def test_all_wins_over_a_limit(asked, api, argv):
+    _log, shown = asked(api, f"{argv} --all --limit 5", [{"id": i, "Id": i} for i in range(130)])
+    assert len(shown) == 130
 
 
 # ---- what the lists did apart from the common rules -----------------------------
@@ -471,6 +667,74 @@ def test_a_bounded_read_of_several_pages_gives_one_notice(monkeypatch, capsys):
     app(["member", "list", "--all", "--json"], standalone_mode=False)
     notices = [line for line in capsys.readouterr().err.splitlines() if "WORLD_AS_OF" in line]
     assert len(notices) == 1 and "250 mutated" in notices[0]
+
+
+def test_mautic_goes_by_its_own_total_and_not_by_a_short_page(monkeypatch, capsys):
+    from crude_mautic.client import MauticSession
+
+    app, rows = mautic(monkeypatch, []), [{"id": i} for i in range(230)]
+    sess = MauticSession("https://mautic.example.com", "user", "password")
+    monkeypatch.setattr(sess.session, "request", lambda _method, _url, params=None, **_kw: answer(
+        {"total": 230, "forms": cut(rows, params["start"], 30)[0]}))
+    monkeypatch.setattr("crude_mautic.cli._make_client", lambda *_a: sess)
+    assert len(_json(capsys, app, "form", "list", "--all")) == 230
+
+
+@pytest.mark.parametrize("argv, noted", [
+    ("payments list", True), ("payments list --all", True), ("payments list --limit 50", True),
+    ("payments list --limit 30", False),                       # as many as were asked for
+    ("refunds list --all", True), ("resource list authorizations", True),
+    ("resource list employees/E1/payments", True),
+    ("payments list --filter result=SUCCESS", True),
+    ("payments list --filter createdTime>=80_days_ago", False),
+    ("payments list --filter createdTime>=100_days_ago", True),
+    ("payments list --filter createdTime<=100_days_ago", True),
+    ("payments list --filter createdTime>=1000 --filter createdTime<=2000", False),
+    ("items list --all", False), ("credits list", False),
+])
+def test_clover_says_that_payments_may_go_back_further(monkeypatch, capsys, argv, noted):
+    now = int(time.time() * 1000)
+    app = clover(monkeypatch, [{"id": i, "createdTime": now} for i in range(30)])
+    app(re.sub(r"(\d+)_days_ago", lambda m: str(now - int(m[1]) * 86_400_000), argv).split(),
+        standalone_mode=False)
+    err = capsys.readouterr().err
+    assert ("90 days of" in err) is noted
+    assert "Stopped" not in err
+
+
+def test_a_full_page_of_payments_says_only_that_it_stopped(monkeypatch, capsys):
+    app = clover(monkeypatch, [{"id": i} for i in range(130)])
+    app(["payments", "list"], standalone_mode=False)
+    err = capsys.readouterr().err
+    assert "Stopped at 100" in err and "90 days" not in err
+
+
+def test_wise_recipients_end_though_the_last_page_leads_back_to_the_first(monkeypatch):
+    from crude_wise.client import WiseSession
+
+    sess, asked = WiseSession("TOKEN", profile_id=11), []
+
+    def request(_method, _url, params=None, **_kw):
+        asked.append(params.get("seekPosition"))
+        assert len(asked) < 9, "the walk does not end"
+        page, following = cut([{"id": i} for i in range(30)], params.get("seekPosition", 0), 20)
+        return answer({"content": page, "seekPositionForNext": following or 0})
+
+    monkeypatch.setattr(sess.session, "request", request)
+    assert len(list(sess.iter_recipients())) == 30
+
+
+def test_xero_lists_every_file_of_an_object(monkeypatch, capsys):
+    from crude_xero import cli
+    from crude_xero.client import XeroClient, XeroSession
+
+    rows = [{"FileId": str(i)} for i in range(130)]
+    sess = XeroSession("acct", "id", {"access_token": "T", "expires_at": time.time() + 9999},
+                       tenant_id="TENANT")
+    monkeypatch.setattr(sess.session, "request", lambda _method, _url, params=None, **_kw: answer(
+        cut(rows, (params["page"] - 1) * params["pagesize"], params["pagesize"])[0]))
+    app = wire(monkeypatch, cli, XeroClient(sess), maker="_client")
+    assert len(_json(capsys, app, "association", "object", "OBJECT")) == 130
 
 
 def test_xero_says_it_stopped_after_a_page_of_the_size_asked_for(monkeypatch, capsys):

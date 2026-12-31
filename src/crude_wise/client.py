@@ -29,7 +29,7 @@ from pathlib import Path
 
 from crude_common import asof
 from crude_common.httpapi import HttpSession
-from crude_common.paging import each
+from crude_common.paging import each, each_page
 
 BASE = "https://api.wise.com"
 SANDBOX_BASE = "https://api.wise-sandbox.com"
@@ -244,38 +244,24 @@ class WiseSession(HttpSession):
         yield from each(fetch, TRANSFER_PAGE, limit=max_items or None)
 
     def iter_recipients(self, *, params=None, max_items=None):
-        p = dict(params or {})
-        p.update({"profileId": self.profile_id, "size": RECIPIENT_PAGE})
-        got = 0
-        while True:
-            payload = self.get("/accounts", params=p)
-            page = payload.get("content") or [] if isinstance(payload, dict) else []
-            for item in page:
-                yield item
-                got += 1
-                if max_items and got >= max_items:
-                    return
-            seek = payload.get("seekPositionForNext") if isinstance(payload, dict) else None
-            if not page or seek is None:
-                return
-            p["seekPosition"] = seek
+        def fetch(seek):
+            payload = self.get("/accounts", params={
+                **(params or {}), "profileId": self.profile_id, "size": RECIPIENT_PAGE,
+                **({} if seek is None else {"seekPosition": seek})})
+            payload = payload if isinstance(payload, dict) else {}
+            return payload.get("content") or [], payload.get("seekPositionForNext")
+
+        yield from each_page(fetch, limit=max_items or None)
 
     def iter_activities(self, *, params=None, max_items=None):
-        p = dict(params or {})
-        p["size"] = ACTIVITY_PAGE
-        got = 0
-        while True:
-            payload = self.get(f"/profiles/{self.profile_id}/activities", params=p)
-            page = payload.get("activities") or [] if isinstance(payload, dict) else []
-            for item in page:
-                yield item
-                got += 1
-                if max_items and got >= max_items:
-                    return
-            cursor = payload.get("cursor") if isinstance(payload, dict) else None
-            if not page or not cursor:
-                return
-            p["nextCursor"] = cursor
+        def fetch(cursor):
+            payload = self.get(f"/profiles/{self.profile_id}/activities", params={
+                **(params or {}), "size": ACTIVITY_PAGE,
+                **({} if cursor is None else {"nextCursor": cursor})})
+            payload = payload if isinstance(payload, dict) else {}
+            return payload.get("activities") or [], payload.get("cursor") or None
+
+        yield from each_page(fetch, limit=max_items or None)
 
     def collect(self, walker, *, params=None, limit=None, created=None, modified=None,
                 what="record") -> list:

@@ -196,12 +196,13 @@ def test_sonas_tabular_read(crude_config):
 
     client = _make_client(crude_config)
     try:
-        # One table of each data publication. Ids that arrive with no rows are how
-        # these reads failed in August 2026.
-        for table, record_pub in (("ServiceList", "service"), ("UserList", "user")):
+        # Ids that arrive with no rows are how these reads failed in August 2026.
+        for table in TABLES:
             rows, info = client.read_tabular(table)
-            assert info["why_missing"] is None and info["missing"] == []
-            if rows:
+            assert info["why_missing"] is None and info["missing"] == [], table
+            # One record of each data publication.
+            record_pub = {"ServiceList": "service", "UserList": "user"}.get(table)
+            if rows and record_pub:
                 record, _sent = client.read_record(record_pub, rows[0]["_id"],
                                                    TABLES[table].collection)
                 assert record["_id"] == rows[0]["_id"]
@@ -333,6 +334,27 @@ def test_airwallex_lists_one_transaction(crude_config):
     assert isinstance(items, list)
     if items:
         assert items[0].get("id")
+
+
+@pytest.mark.live
+def test_airwallex_balance_history_keeps_to_its_dates(crude_config):
+    # Between two dates it answers for 7 days at most, so two weeks take two reads; and
+    # without dates it gives the last 7 days, except to a call that names its pages.
+    if not crude_config.get("airwallex", {}).get("client_id"):
+        pytest.skip("no [airwallex] credentials in config")
+    from datetime import datetime, timedelta, timezone
+
+    from crude_airwallex.cli import _make_client
+    from crude_common.localtime import parse_iso_utc
+
+    history = _make_client(crude_config).core.list_balance_history
+    first, last = (datetime.now(timezone.utc) - timedelta(days=days) for days in (30, 16))
+    inside = history(from_=first.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                     to=last.strftime("%Y-%m-%dT%H:%M:%SZ"), all_pages=True)
+    margin = timedelta(seconds=1)
+    assert all(first - margin <= parse_iso_utc(entry["posted_at"]) < last for entry in inside)
+    if inside:
+        assert any(parse_iso_utc(entry["posted_at"]) < last for entry in history(all_pages=True))
 
 
 @pytest.mark.live
@@ -699,3 +721,29 @@ def test_wise_reads_the_statement_when_a_signing_key_is_configured(crude_config)
     since = (date.today() - timedelta(days=30)).isoformat()
     rows = _wise_json(["transaction", "list", "--currency", bals[0]["currency"], "--from", since])
     assert isinstance(rows, list)
+
+
+# ----------------------------------------------------------------------
+# Clover
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.live
+def test_clover_reads_orders_by_time_and_lists_payments(crude_config):
+    if not crude_config.get("clover", {}).get("api_token"):
+        pytest.skip("no [clover] credentials in config")
+    import time
+
+    from crude_clover.cli import _client
+
+    client, now = _client(), int(time.time() * 1000)
+    week = now - 7 * 86_400_000
+    changed = list(client.orders.iter_modified_since(week))
+    assert all(order["modifiedTime"] >= week for order in changed)
+    assert len({order["id"] for order in changed}) == len(changed)
+    made = list(client.orders.iter_orders(week, now))
+    assert all(week <= order["createdTime"] <= now for order in made)
+    assert {order["id"] for order in made} <= {order["id"] for order in changed}
+    payments = client.resources.list("payments", limit=1)
+    if payments:
+        assert payments[0]["id"] and payments[0]["createdTime"]

@@ -27,6 +27,7 @@ class FakeRezdy:
         self.category_products = {}  # category id -> list of products
         self.resources = []
         self.sessions_by_resource = {}   # resource id -> list of session dicts
+        self.session_resources = []      # the resources assigned to any session
         self.availability = {}     # product code -> list of session dicts
         self.bookings = []
         self.extras = []
@@ -70,6 +71,8 @@ class FakeRezdy:
         if head == "resources":
             if len(parts) == 1:
                 return ok("resources", self.page(self.resources, p))
+            if parts[1] == "session":
+                return ok("resources", self.session_resources[:100])
             return ok("sessions", self.resource_sessions(parts[1], p))
         if head == "availability":
             rows = [s for s in self.availability.get(p["productCode"], [])

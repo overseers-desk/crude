@@ -297,11 +297,18 @@ def me(output_json: bool = typer.Option(False, "--json", help="Print raw JSON.")
 # ----------------------------------------------------------------------
 
 
-def _fetch(client, obj, page, fetch_all, limit, flag="--limit", **query) -> list:
-    """The records a list verb shows: ``page`` of them, --limit, or with --all every one."""
+# The order that has no ties. Rosters of one day have none between them, and one could
+# fall between two pages.
+BY_ID = {"Id": "asc"}
+
+
+def _fetch(client, obj, page, fetch_all, limit, flag="--limit", sort=None, **query) -> list:
+    """The records a list verb shows: ``page`` of them, --limit, or with --all every one,
+    which are read in the order of their ids unless the command names another."""
+    whole = every_record(fetch_all, limit, flag)
     wanted = page if limit is None else limit
     items = client.paginate_query(
-        obj, limit=None if every_record(fetch_all, limit, flag) else wanted, **query)
+        obj, limit=None if whole else wanted, sort=(sort or BY_ID) if whole else sort, **query)
     note_full_page(len(items), page, fetch_all, limit, flag=flag)
     return items
 
@@ -311,7 +318,11 @@ def _curated_list(obj, search, sort, fetch_all, limit, columns, output_json, wha
     config = read_config(find_config())
     client = _make_client(config)
     try:
-        items = _fetch(client, obj, page, fetch_all, limit, search=search, sort=sort)
+        whole = every_record(fetch_all, limit)
+        items = _fetch(client, obj, page, fetch_all, limit, search=search,
+                       sort=None if whole else sort)
+        for field in sort if whole and sort else ():
+            items.sort(key=lambda record: str(record.get(field) or ""))
     except Exception as e:
         typer.echo(f"Error fetching {what}: {e}", err=True)
         raise typer.Exit(1)
