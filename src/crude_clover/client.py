@@ -19,14 +19,15 @@ import time
 
 from crude_common import asof
 from crude_common.httpapi import HttpSession
+from crude_common.paging import record_key
 
 # AP production base. EU/US/sandbox bases reject AP tokens with HTTP 401; only
 # the dashboard region that issued the token matters, not the caller's location.
 BASE = "https://api.ap.clover.com"
 
 # Clover's per-page cap on list endpoints, and its hard ceiling on offset: a
-# single filtered range can page through at most 10000 rows. Orders splits the
-# time range to stay under it (see orders.py); the catalog is far smaller.
+# single filtered range can page through at most 10000 rows. Orders are read by
+# time and not in pages (see orders.py); the catalog is far smaller.
 PAGE = 100
 OFFSET_CAP = 10000
 
@@ -101,10 +102,11 @@ class CloverSession(HttpSession):
         """Yield every ``elements`` row of a list endpoint, paging by offset.
 
         For collections without a time filter (the catalog). Warns and stops at
-        the 10000-offset ceiling; orders, which can exceed it, split the range
-        instead (see OrdersAPI.iter_orders).
+        the 10000-offset ceiling; orders, which can exceed it, are read by time
+        instead (see OrdersAPI). A row that a new one pushes on to the next page
+        is given once.
         """
-        offset = 0
+        offset, seen = 0, set()
         while True:
             params = [("limit", PAGE), ("offset", offset)]
             if expand:
@@ -112,13 +114,18 @@ class CloverSession(HttpSession):
             for f in filters or []:
                 params.append(("filter", f))
             elems = self.get(path, params=params).get("elements", [])
-            yield from elems
+            for elem in elems:
+                key = record_key(elem)
+                if key not in seen:
+                    seen.add(key)
+                    yield elem
             if len(elems) < PAGE:
                 return
             offset += PAGE
             if offset >= OFFSET_CAP:
                 print(
-                    f"WARNING: {path} exceeded {OFFSET_CAP} rows; results truncated.",
+                    f"WARNING: stopped at {OFFSET_CAP} rows of {path}, the most that Clover "
+                    "lists; there may be more.",
                     file=sys.stderr,
                 )
                 return

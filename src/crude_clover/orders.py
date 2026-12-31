@@ -1,26 +1,38 @@
 """Orders reads for crude-clover.
 
 The orders endpoint filters by ``createdTime`` or ``modifiedTime`` (UTC epoch
-ms) and pages by offset, but Clover caps offset at 10000, so a busy range cannot
-be read in one pass. ``day_windows`` slices a date range into one window per
-venue-local day (small enough that a single window practically never reaches the
-cap), and a window that still overflows is split in half by time. Windows are
-time-disjoint, so the orders stay unique without deduplication.
+ms) and pages by offset, up to an offset of 10000. A till is open while it is
+read: an order that is paid takes a new ``modifiedTime``, and one that leaves a
+list between two of its pages moves the others up, so that one falls between
+them. Orders are therefore never read in pages. A window of time whose first
+page comes back full is read again as two halves, until each fits in one answer.
+The windows are disjoint, so no order comes twice.
+
+By its changelog of July 2023 Clover answers a request for orders with 90 days of
+them at most, so no window is wider than that.
 """
 
 from __future__ import annotations
 
 import datetime as dt
-import sys
 import time
 from zoneinfo import ZoneInfo
 
 from crude_common import asof
-from crude_clover.client import OFFSET_CAP, PAGE
+from crude_clover.client import OFFSET_CAP, PAGE, CloverError
 
 # lineItems carry the item FK (for catalog category resolution) plus their
 # modifications; payments and refunds ride alongside for flatten's refund rows.
 EXPAND = "lineItems.modifications,payments,refunds"
+
+# The widest window that Clover answers whole, and the start of 2010, the year it was
+# founded: no order is older.
+SPAN_MS = 90 * 86_400_000
+CLOVER_FIRST_MS = 1_262_304_000_000
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
 
 
 def day_windows(date_from: str, date_to: str, tz_name: str):
@@ -45,41 +57,61 @@ class OrdersAPI:
     def __init__(self, session):
         self.session = session
 
-    def _read(self, *filters):
-        """The orders the filters match, expanded: (orders, capped).
+    def _page(self, bounds, offset=0):
+        """A page of the orders whose times lie within ``bounds``, expanded. A bound is
+        (field, first ms, last ms), the last None for no end."""
+        params = [("limit", PAGE), ("offset", offset), ("expand", EXPAND)]
+        for field, first, last in bounds:
+            params.append(("filter", f"{field}>={first}"))
+            if last is not None:
+                params.append(("filter", f"{field}<={last}"))
+        return self.session.get(
+            f"/v3/merchants/{self.session.merchant_id}/orders", params=params).get("elements", [])
 
-        ``capped`` says the read stopped at Clover's offset ceiling, short of the end.
-        """
-        path = f"/v3/merchants/{self.session.merchant_id}/orders"
-        buf, offset = [], 0
+    def _between(self, field, first, last, within=()):
+        """Yield every order whose ``field`` time lies in [first, last], or from first on
+        with no last, and within the bounds ``within``. The latest windows come first."""
+        end = last
+        while end is None or end >= first:
+            start = max(first, (_now_ms() if end is None else end) - SPAN_MS + 1)
+            yield from self._window(field, start, end, within)
+            end = start - 1
+
+    def _window(self, field, first, last, within):
+        """``_between`` for a window that Clover answers in one request."""
+        page = self._page([*within, (field, first, last)])
+        if len(page) < PAGE:
+            yield from page
+            return
+        # With no end, the window reaches to the latest time there is to tell apart.
+        end = last if last is not None else max(
+            first + 1, _now_ms(), *(order.get(field) or 0 for order in page))
+        if first < end:
+            middle = (first + end) // 2
+            yield from self._window(field, middle + 1, last, within)
+            yield from self._window(field, first, middle, within)
+        elif field != "createdTime":
+            # A bulk edit gives more than a page of orders one time of change. They
+            # were made at different times.
+            yield from self._between("createdTime", CLOVER_FIRST_MS, _now_ms(),
+                                     [*within, (field, first, last)])
+        else:
+            yield from self._one_instant([*within, (field, first, last)])
+
+    def _one_instant(self, bounds):
+        """Yield the orders of one ms, which nothing tells apart, page by page."""
+        seen, offset = set(), 0
         while offset < OFFSET_CAP:
-            params = [("limit", PAGE), ("offset", offset), ("expand", EXPAND)]
-            params += [("filter", f) for f in filters]
-            elems = self.session.get(path, params=params).get("elements", [])
-            buf.extend(elems)
-            if len(elems) < PAGE:
-                return buf, False
+            page = self._page(bounds, offset)
+            for order in page:
+                if order.get("id") not in seen:
+                    seen.add(order.get("id"))
+                    yield order
+            if len(page) < PAGE:
+                return
             offset += PAGE
-        return buf, True
-
-    def _window(self, field, start_ms, end_ms):
-        """Yield every order whose ``field`` time lies in [start_ms, end_ms].
-
-        A window that reaches the offset ceiling is discarded and read again as two
-        disjoint halves, so an arbitrarily busy one is still read in full.
-        """
-        buf, capped = self._read(f"{field}>={start_ms}", f"{field}<={end_ms}")
-        if not capped:
-            yield from buf
-            return
-        if end_ms - start_ms <= 1:
-            print(f"WARNING: over {OFFSET_CAP} orders share {field} {start_ms}; "
-                  "results truncated.", file=sys.stderr)
-            yield from buf
-            return
-        mid_ms = (start_ms + end_ms) // 2
-        yield from self._window(field, start_ms, mid_ms)
-        yield from self._window(field, mid_ms + 1, end_ms)
+        raise CloverError(f"over {OFFSET_CAP} orders share {bounds[-1][0]} {bounds[-1][1]}, "
+                          "and Clover lists no more of them")
 
     def get(self, order_id, *, expand=EXPAND):
         """One order by id, expanded."""
@@ -91,13 +123,11 @@ class OrdersAPI:
         """Yield orders with modifiedTime >= since_ms, expanded. For incremental
         syncs: pulls only what changed, not a whole date range.
 
-        More of them than one read can hold are read again in windows up to now. An
-        order modified after that is past the newest time yielded, so the next sync,
-        which starts there, picks it up.
+        The latest come first. An order that is modified while they are read moves
+        to a window that has been read, and is past the latest time yielded: this
+        sync leaves it out, and the next, which starts at that time, has it.
         """
-        now_ms = int(time.time() * 1000)
-        buf, capped = self._read(f"modifiedTime>={since_ms}")
-        yield from self._window("modifiedTime", since_ms, now_ms) if capped else buf
+        yield from self._between("modifiedTime", max(since_ms, CLOVER_FIRST_MS), None)
 
     def iter_orders(self, start_ms, end_ms):
         """Yield every order created in [start_ms, end_ms], expanded.
@@ -111,4 +141,4 @@ class OrdersAPI:
             if start_ms > bound_ms:
                 return
             end_ms = min(end_ms, bound_ms)
-        yield from self._window("createdTime", start_ms, end_ms)
+        yield from self._between("createdTime", start_ms, end_ms)
