@@ -17,14 +17,17 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 import secrets
 import socket
 import ssl
 import struct
 import time
+import urllib.request
 import json as _json
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import unquote
 
 from crude_common import asof
 from crude_common.config import account
@@ -39,6 +42,12 @@ UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
 # expressed as Meteor EJSON dates.
 EPOCH_1900_MS = -2208988800000
 EPOCH_2100_MS = 4102444800000
+
+# A method call refused for coming too fast is sent again after the wait Sonas
+# names, bounded so that one call cannot hang the command.
+RATE_LIMIT_RETRIES = 5
+RATE_LIMIT_WAIT_CAP = 60.0
+RATE_LIMIT_WAIT_UNNAMED = 10.0
 
 # Sonas trusts one location per device fingerprint (Meteor's fpIds), and a login
 # under a fingerprint it trusts elsewhere is refused and left pending, which then
@@ -126,11 +135,49 @@ def ws_recv(sock):
 # ----------------------------------------------------------------------
 
 def ddp_connect():
-    conn = {"sock": ws_connect(), "store": {}, "id": 0, "session": None, "last": None}
+    conn = {"sock": ws_connect(), "store": {}, "id": 0, "session": None, "last": None,
+            "undeclared": None}
     ws_send(conn["sock"], {"msg": "connect", "version": "1",
                            "support": ["1", "pre2", "pre1"]})
     _pump(conn, lambda: conn["session"] is not None, 15)
+    _declare_version(conn)
     return conn
+
+
+def _index_page() -> str:
+    """The web app's index page, which Sonas serves without a session."""
+    request = urllib.request.Request(ORIGIN + "/", headers={"User-Agent": UA})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return response.read().decode("utf-8", "replace")
+
+
+def served_version() -> str:
+    """The version of its web app Sonas is serving, as the index page publishes it.
+
+    The page sets ``__meteor_runtime_config__`` from percent-encoded JSON, whose
+    ``PUBLIC_SETTINGS`` are the app's public settings (docs/sonas.md §2).
+    """
+    found = re.search(r'__meteor_runtime_config__\s*=\s*JSON\.parse\('
+                      r'decodeURIComponent\("([^"]*)"\)\)', _index_page())
+    config = _json.loads(unquote(found.group(1))) if found else {}
+    version = (config.get("PUBLIC_SETTINGS") or {}).get("version")
+    if not version:
+        raise RuntimeError(f"the index page of {HOST} names no version")
+    return version
+
+
+def _declare_version(conn):
+    """Tell Sonas which version of its web app this connection speaks for.
+
+    Sonas refuses the app's methods, so every write, from a connection that has
+    not named the version it serves. Reads and the login are not held to it, so
+    a declaration that fails must not stop them: what went wrong is kept in
+    ``conn["undeclared"]``, for the refusal of a write to give as its reason.
+    """
+    try:
+        ddp_call(conn, "setClientVersion", [{"version": served_version()}])
+    except Exception as e:
+        conn["undeclared"] = str(e) or type(e).__name__
 
 
 def _next_id(conn):
@@ -228,6 +275,17 @@ def _drain(conn, secs):
         _pump(conn, lambda: False, secs)
     except TimeoutError:
         pass
+
+
+def _rate_limit_wait(error: dict) -> float:
+    """Seconds to hold off after a ``too-many-requests`` refusal.
+
+    Meteor's rate limiter names the wait in ``details.timeToReset``, in ms.
+    """
+    details = error.get("details")
+    ms = details.get("timeToReset") if isinstance(details, dict) else None
+    wait = ms / 1000 if isinstance(ms, (int, float)) else RATE_LIMIT_WAIT_UNNAMED
+    return min(wait, RATE_LIMIT_WAIT_CAP)
 
 
 # ----------------------------------------------------------------------
@@ -515,6 +573,10 @@ class SonasClient:
         """Invoke a DDP method; ``args`` are the DDP params array (typically one
         object argument).
 
+        A call refused for coming too fast has not run, so it is sent again once
+        the wait is over; the wait is spent reading the socket, which keeps the
+        server's heartbeat answered.
+
         Refuses while WORLD_AS_OF is set: every Sonas DDP method here is a write
         path (reads are subscriptions), and a bounded run must not mutate the
         live store. The refusal sits before ``_ensure`` so no session is even
@@ -522,4 +584,20 @@ class SonasClient:
         """
         asof.guard_write(f"call Sonas method {method}")
         self._ensure()
-        return ddp_call(self.conn, method, list(args))
+        for retries_left in range(RATE_LIMIT_RETRIES, -1, -1):
+            try:
+                return ddp_call(self.conn, method, list(args))
+            except RuntimeError as e:
+                error = e.args[0] if e.args and isinstance(e.args[0], dict) else {}
+                code = str(error.get("error"))
+                if code == "too-many-requests" and retries_left:
+                    _drain(self.conn, _rate_limit_wait(error))
+                    continue
+                if code.endswith(".outdatedClient"):
+                    why = self.conn.get("undeclared")
+                    raise RuntimeError(
+                        f"Sonas refused {method} as coming from an outdated client"
+                        + (f"; crude could not declare a version: {why}" if why
+                           else ", though crude declared the version Sonas serves")
+                        + ". See docs/sonas.md §2.") from None
+                raise

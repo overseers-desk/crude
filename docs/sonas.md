@@ -62,9 +62,16 @@ Out of scope (§8): reviews, platform-contracts, workflows, forms, `document add
   in `__meteor_runtime_config__` (4.64.2 on 2026-11-23). Every `PermissionMethod` carries
   `hasMatchingVersionMixin`, which refuses a call with `<method>.outdatedClient` when the
   connection's client version differs from the server's **[read from the shipped client
-  code; that `setClientVersion` stores the version on the connection is inferred]**. crude
-  sends no `setClientVersion`, so its `PermissionMethod` calls are refused (§11);
-  subscriptions and the accounts login method are unaffected.
+  code; that `setClientVersion` stores the version on the connection is inferred]**.
+  Subscriptions and the accounts login method are unaffected. `ddp_connect` does as the
+  web app does: it reads the version off the index page and declares it right after
+  `connected`. When that fails a read goes on without it, and a write that is then
+  refused gives the reason. Untested against the live server (§11).
+- **Rate limit**: method calls beyond roughly two a second are refused with
+  `too-many-requests` ("You must wait N seconds") **[reported from a bulk run in the
+  web app, 2026-11]**. Meteor's limiter refuses a call before it runs and gives the wait
+  in the error's `details.timeToReset`, in ms **[read from Meteor 2.16's source]**, so
+  `SonasClient.call` waits it out and sends the call again, five times at most.
 - **Version coupling**: Meteor autoupdate (`meteor_autoupdate_clientVersions`) hot-pushes
   a matched client to browsers and force-reloads stale ones; the outdated-client refusal
   above is a separate check on the version a client declares. A standalone DDP client
@@ -75,8 +82,9 @@ Out of scope (§8): reviews, platform-contracts, workflows, forms, `document add
 The transport is implemented as free functions in `src/crude_sonas/client.py`
 (`ws_connect`, `ws_send`, `ws_recv`, `ddp_connect`, `ddp_call`, `ddp_sub`,
 `ddp_unsub`, `_pump`). A connection is a plain dict
-`{sock, store, id, session, last}`; `store` is `{collection: {docId: fields}}`,
-built from `added`/`changed`/`removed` messages (minimongo-style).
+`{sock, store, id, session, last, undeclared}`; `store` is `{collection: {docId: fields}}`,
+built from `added`/`changed`/`removed` messages (minimongo-style), and `undeclared` is
+why the client version could not be declared, or None.
 
 ---
 
@@ -268,7 +276,9 @@ tabular read with an explicit `status` selector (e.g. `{status: {$in: [0..7]},
 "customers.firstname": ...}`), which overrides the table's default filter.
 
 General update (write): `eventUpdateGeneralSection({modifier, eventId})` **[live]**
-(Mongo modifier, e.g. `{$set:{name:...}}`), `eventUpdateCosts({eventId, doc})`,
+(Mongo modifier, e.g. `{$set:{name:...}}`; `event set-source` sends
+`{$set: {"enquiryData.sourceId": <categoryId>}}`, which works from the web app's own
+connection and has not been run from crude), `eventUpdateCosts({eventId, doc})`,
 `eventUpdateWedding({eventMod, eventId, guestModifiers})`,
 `eventUpdateCeremonyNotes({eventId, notes})`, `eventUpdateBrandingSection({eventId, doc})`,
 `eventSetSectionStatus({eventId, sectionId, status})`, `eventRecalcAggregatedData({eventId})`.
@@ -480,9 +490,7 @@ that reason (O-class, public-widget visibility); shapes from the chunk:
   exceptions must fall inside `$set.from`..`$set.to`. **[live from the web
   app's own connection]** A `$set` of `availability` alone is refused with
   `Error with updateAvailability`; it succeeds with `title`, `from`, `to` and
-  `exceptions` set alongside it at their current values. A standalone DDP
-  client (crude) is refused with `updateAvailability.outdatedClient` ("Your app
-  version is outdated"), so `availability update` cannot write.
+  `exceptions` set alongside it at their current values.
 - `deleteAvailability({availabilityId})`.
 - `getVenueAvailability({venueId, eventId, startDate, endDate, eventType})` (read).
 
@@ -812,19 +820,20 @@ retires them together.
   `deleteAvailability`) and tasting bookings (`eventAddTastingBooking`,
   `eventCancelBooking`) ship unverified (§6.2): windows surface on the public
   booking widget, and a tasting booking may mail the couple. `updateAvailability`
-  is the one observed: Sonas refuses it from crude as an outdated client, and
-  accepts it from the web app with the full `$set` §6.2 describes. To verify the
-  rest: observe the real UI actions' WS frames.
-- Outdated-client refusals: crude sends no `setClientVersion` (§2), so Sonas
-  refuses its `PermissionMethod` calls with `<method>.outdatedClient` ("Your app
-  version is outdated"), observed for `updateAvailability` (2026-11-21) and
-  `calendarEventDelete` (2026-11-23) while the same calls from the web app's own
-  connection succeed. Every write method crude sends is a `PermissionMethod`, as
-  is the read-style `eventCanChangeStatus`, so all are expected to be refused;
-  subscriptions are unaffected. `calendarEventDelete` had worked from crude
-  before, so the check came with a recent release. Calling `setClientVersion`
-  with the live version after `connected`, and again on reconnect, is the
-  expected fix; it is untested.
+  is the one observed, from the web app, with the full `$set` §6.2 describes. To
+  verify the rest: observe the real UI actions' WS frames.
+- Outdated-client refusals: up to 1.8.1 crude sent no `setClientVersion` (§2), and
+  Sonas refused its `PermissionMethod` calls with `<method>.outdatedClient` ("Your
+  app version is outdated"), observed for `updateAvailability` (2026-11-21),
+  `calendarEventDelete` (2026-11-23), `eventVerifyActivity` and
+  `eventVerifyAllActivities` (2026-11-26) while the same calls from the web app's
+  own connection succeeded. Every write method crude sends is a `PermissionMethod`,
+  as is the read-style `eventCanChangeStatus`; subscriptions are unaffected.
+  `calendarEventDelete` had worked from crude before, so the check came with a
+  later release. crude now declares the version Sonas serves on every connection.
+  That is what the web app was seen to do, and it is untested from crude:
+  `crude-sonas activity verify <activityId>` on an entry already verified, which
+  only re-stamps its date, shows whether writes are accepted.
 - `event leads` has named every status in its selector since the undercount of §6.3
   was found. `event export` reads the whole account with the same status selector
   **[live]**; the leads count itself has not been checked against a source whose

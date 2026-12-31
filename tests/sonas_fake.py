@@ -4,6 +4,9 @@ It sits behind the client's websocket functions and answers each DDP message the
 way docs/sonas.md records the live server answering, where that matters to the
 client:
 
+- a method of the app is refused with ``<method>.outdatedClient`` until the
+  connection has declared the version the index page names (§2), and with
+  ``too-many-requests`` while the rate limit holds, before it has run;
 - ``tabular_getInfo`` publishes the ids and counts of a page, at most 100 ids
   however many are asked for (§6.1), and ``EventList`` keeps to upcoming events
   unless the selector names a ``status`` (§5).
@@ -16,6 +19,7 @@ import json
 import socket
 from collections import deque
 from types import SimpleNamespace
+from urllib.parse import quote
 
 TENANT = "TENANT"
 NOW_MS = 1_795_651_200_000  # 2026-11-26T00:00:00Z, the fake's today
@@ -51,9 +55,13 @@ def matches(doc, selector):
 
 class FakeSonas:
     ID_CAP = 100
+    VERSION = "4.65.1"
 
     def __init__(self):
         self.now = 0.0
+        self.limited_until = 0.0   # the rate limit refuses app methods before this time
+        self.declared = None     # the version the connection has declared
+        self.called = []         # (method, params) of every app method that ran
         self.inbox = deque()     # messages the client has yet to read
         self.sent = []           # every message the client sent
         self.timeout = 0.0
@@ -61,6 +69,7 @@ class FakeSonas:
         self.collections = {     # collection -> {doc id: fields}
             "events": {},
             "categories": {},
+            "activities": {},
         }
 
     def install(self, monkeypatch):
@@ -71,7 +80,16 @@ class FakeSonas:
         monkeypatch.setattr(client, "ws_send", lambda sock, obj: sock.send(obj))
         monkeypatch.setattr(client, "ws_recv", lambda sock: sock.recv())
         monkeypatch.setattr(client, "time", SimpleNamespace(time=lambda: self.now))
+        monkeypatch.setattr(client, "_index_page", self.index_page)
         return self
+
+    def index_page(self):
+        """The runtime config as Meteor writes it into the page."""
+        config = quote(json.dumps({"meteorRelease": "METEOR@2.16",
+                                   "PUBLIC_SETTINGS": {"version": self.VERSION}}))
+        return ('<!DOCTYPE html><html><head></head><body>\n'
+                '  <script type="text/javascript">__meteor_runtime_config__ = '
+                f'JSON.parse(decodeURIComponent("{config}"))</script>\n</body></html>')
 
     # -- the socket the client holds ------------------------------------
 
@@ -103,8 +121,30 @@ class FakeSonas:
         pass
 
     def on_method(self, m):
-        result = getattr(self, f"method_{m['method']}")(*m["params"])
-        self.say(msg="result", id=m["id"], result=result)
+        name, params = m["method"], m["params"]
+        handler = getattr(self, f"method_{name}", None)
+        if handler is not None:
+            self.say(msg="result", id=m["id"], result=handler(*params))
+            return
+        if self.now < self.limited_until:
+            wait = self.limited_until - self.now
+            self.say(msg="ping", id="HEARTBEAT")
+            self.refuse(m, "too-many-requests",
+                        "Error, too many requests. Please slow down. You must wait "
+                        f"{wait:.0f} seconds before trying again.",
+                        details={"timeToReset": wait * 1000})
+            return
+        if self.declared != self.VERSION:
+            self.refuse(m, f"{name}.outdatedClient",
+                        "Your app version is outdated. Please reload the page to get "
+                        "the latest version.")
+            return
+        self.called.append((name, params))
+        self.say(msg="result", id=m["id"])
+
+    def refuse(self, m, error, reason, **more):
+        self.say(msg="result", id=m["id"], error={
+            "isClientSafe": True, "error": error, "reason": reason, **more})
 
     def on_sub(self, m):
         handler = getattr(self, f"pub_{m['name']}", None)
@@ -133,6 +173,9 @@ class FakeSonas:
     def method_selectTenant(self, _arg):
         return None
 
+    def method_setClientVersion(self, arg):
+        self.declared = arg["version"]
+
     # -- publications ---------------------------------------------------
 
     def docs(self, collection, ids):
@@ -144,6 +187,9 @@ class FakeSonas:
 
     def pub_eventBasicInfo(self, event_id):
         return self.docs("events", [event_id])
+
+    def pub_eventActivities(self, _event_id, limit):
+        return self.docs("activities", list(self.collections["activities"])[-limit:])
 
     def pub_tabular_getInfo(self, table, selector, _sort, skip, limit, _search):
         if table != "EventList":
@@ -160,3 +206,6 @@ class FakeSonas:
 
     def subs(self, name):
         return [m["params"] for m in self.sent if m["msg"] == "sub" and m["name"] == name]
+
+    def methods(self):
+        return [m["method"] for m in self.sent if m["msg"] == "method"]

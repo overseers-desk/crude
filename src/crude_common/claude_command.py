@@ -163,6 +163,7 @@ Sonas wedding-venue software. Credentials in `[sonas]` (`username`, `password_ha
     crude-sonas event get <eventId>
     crude-sonas event create-enquiry --venue <venueId> --email <email> --firstname <name> --lastname <name> [--telephone] [--type <n>] [--date-desired <text>] [--data '<json>']
     crude-sonas event rename <eventId> --name <name>
+    crude-sonas event set-source <eventId> --source <name|categoryId>   # the lead source `event leads` counts by
     crude-sonas event change-status <eventId> <status> [--yes]
     crude-sonas event change-date <eventId> --date YYYY-MM-DD [--end-date YYYY-MM-DD] [--ceremony-date YYYY-MM-DD]
     crude-sonas event hold-date <eventId> --date YYYY-MM-DD [--end-date YYYY-MM-DD] [--ceremony-date YYYY-MM-DD]
@@ -209,7 +210,7 @@ Sonas wedding-venue software. Credentials in `[sonas]` (`username`, `password_ha
     crude-sonas terms create <eventId> --data '<doc-json>'             # doc: name,text,required,type,category,channel; puts a policy to the couple (decoded, untrialed)
     crude-sonas terms answer <termsId> --answer Accepted|Rejected [--yes]  # alters contract state (decoded, untrialed)
     crude-sonas terms delete <termsId> [--yes]                         # alters contract state (decoded, untrialed)
-    crude-sonas activity list <eventId> [--limit N] [--json]
+    crude-sonas activity list <eventId> [--limit N] [--json]           # --json: verified true|false on each entry
     crude-sonas activity verify <activityId>
     crude-sonas activity verify-all <eventId>
     crude-sonas availability list [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]

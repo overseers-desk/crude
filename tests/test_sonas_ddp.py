@@ -36,6 +36,90 @@ def run(*args):
     return result
 
 
+def refused(*args):
+    result = runner.invoke(cli.app, list(args))
+    assert result.exit_code == 1, result.output
+    return result.output
+
+
+# ---- writes: the version Sonas asks for, and its rate limit -------------------
+
+
+def test_a_connection_declares_the_served_version_before_it_logs_in(sonas):
+    run("activity", "verify", "A1")
+    assert sonas.methods() == ["setClientVersion", "login", "selectTenant", "eventVerifyActivity"]
+    assert sonas.declared == "4.65.1"
+    assert sonas.called == [("eventVerifyActivity", [{"activityId": "A1"}])]
+
+
+def _no_index_page():
+    raise OSError("no route to host")
+
+
+def test_a_read_does_not_need_the_version(sonas, monkeypatch):
+    monkeypatch.setattr("crude_sonas.client._index_page", _no_index_page)
+    sonas.collections["events"] = {"E1": {"status": 0}}
+    assert json.loads(run("activity", "list", "E1", "--json").output) == []
+
+
+def test_a_refused_write_says_why_no_version_was_declared(sonas, monkeypatch):
+    monkeypatch.setattr("crude_sonas.client._index_page", _no_index_page)
+    out = refused("activity", "verify", "A1")
+    assert "refused eventVerifyActivity as coming from an outdated client" in out
+    assert "no route to host" in out
+    assert sonas.called == []
+
+
+def test_an_index_page_without_a_version_is_named_as_the_reason(sonas, monkeypatch):
+    monkeypatch.setattr("crude_sonas.client._index_page", lambda: "<html>Just a moment...</html>")
+    assert "the index page of app.sonas.events names no version" in refused("activity", "verify", "A1")
+
+
+def test_a_rate_limited_write_waits_as_long_as_sonas_asks(sonas):
+    sonas.limited_until = 7.0
+    run("activity", "verify", "A1")
+    assert sonas.called == [("eventVerifyActivity", [{"activityId": "A1"}])]
+    assert sonas.methods().count("eventVerifyActivity") == 2
+    assert {"msg": "pong", "id": "HEARTBEAT"} in sonas.sent
+
+
+def test_a_write_stays_refused_when_the_rate_limit_does_not_lift(sonas):
+    sonas.limited_until = float("1e9")
+    assert "too-many-requests" in refused("activity", "verify", "A1")
+    assert sonas.called == []
+    assert sonas.methods().count("eventVerifyActivity") == 6
+
+
+def test_set_source_takes_the_source_by_name(sonas):
+    sonas.collections["categories"] = {
+        "EXPO": {"name": "Wedding Expo", "tag": "enquiry_source"},
+        "HEARD": {"name": "Wedding Expo", "tag": "heard_about_us"},
+    }
+    run("event", "set-source", "E1", "--source", "wedding expo")
+    assert sonas.called == [("eventUpdateGeneralSection", [
+        {"modifier": {"$set": {"enquiryData.sourceId": "EXPO"}}, "eventId": "E1"}])]
+
+
+def test_set_source_changes_nothing_for_an_unknown_source(sonas):
+    sonas.collections["categories"] = {"EXPO": {"name": "Wedding Expo", "tag": "enquiry_source"}}
+    assert "no enquiry source named 'Expo'" in refused("event", "set-source", "E1", "--source", "Expo")
+    assert sonas.called == []
+
+
+# ---- activity list ------------------------------------------------------------
+
+
+def test_activity_json_says_which_entries_are_verified(sonas):
+    sonas.collections["events"] = {"E1": {"status": 0}}
+    sonas.collections["activities"] = {
+        "A1": {"text": "Enquiry received", "createdAt": {"$date": 1}},
+        "A2": {"text": "Called", "createdAt": {"$date": 2},
+               "verifiedById": "STAFF", "verifiedDate": {"$date": 3}},
+    }
+    entries = json.loads(run("activity", "list", "E1", "--json").output)
+    assert [(e["_id"], e["verified"]) for e in entries] == [("A1", False), ("A2", True)]
+
+
 # ---- event leads: every lead of a source, not only the upcoming ones ----------
 
 

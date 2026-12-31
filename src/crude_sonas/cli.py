@@ -934,6 +934,31 @@ def event_rename(
              f"rename {event_id} to {name!r}")
 
 
+@event_app.command("set-source")
+def event_set_source(
+    event_id: str = typer.Argument(..., help="Event document id."),
+    source: str = typer.Option(
+        ..., "--source", help="Lead source: an enquiry_source name (e.g. \"Easy "
+        "Weddings\", case-insensitive) or its category id."),
+):
+    """Set the lead source an enquiry came from (eventUpdateGeneralSection $set
+    enquiryData.sourceId), which `event leads` counts by."""
+    client = _client()
+    try:
+        source_id = _resolve_enquiry_source_id(client, source)
+        client.call("eventUpdateGeneralSection",
+                    {"modifier": {"$set": {"enquiryData.sourceId": source_id}},
+                     "eventId": event_id})
+    except typer.Exit:
+        raise
+    except Exception as e:
+        typer.echo(f"Error: set source of {event_id}: {e}", err=True)
+        raise typer.Exit(1)
+    finally:
+        client.close()
+    typer.echo(f"set source of {event_id} to {source!r}: done.")
+
+
 @event_app.command("delete")
 def event_delete(
     event_id: str = typer.Argument(..., help="Event document id."),
@@ -2015,8 +2040,9 @@ def activity_list(
     output_json: bool = typer.Option(False, "--json", help="Print raw JSON."),
 ):
     """List an event's activity log (eventActivities publication, collection
-    `activities`). Entries carry a readable `text`; `verified` shows the
-    verification date, empty for unverified."""
+    `activities`). Entries carry a readable `text`. The Verified column shows the
+    verification date, empty for unverified; --json adds `verified`, true or
+    false, to each entry."""
     client = _client()
     _require_event(client, event_id)
     try:
@@ -2030,6 +2056,10 @@ def activity_list(
     acts = _asof_filter(acts, "activity")
     acts.sort(key=lambda a: (a.get("createdAt") or {}).get("$date", 0)
               if isinstance(a.get("createdAt"), dict) else 0)
+    if output_json:
+        # The raw entry marks being unverified only by lacking these two.
+        acts = [{**a, "verified": bool(a.get("verifiedById") or a.get("verifiedDate"))}
+                for a in acts]
     _emit(acts, output_json, columns=[
         ("Id", "_id"), ("Created", "createdAt"), ("Text", "text"),
         ("Section", "section"), ("Verified", "verifiedDate"),
