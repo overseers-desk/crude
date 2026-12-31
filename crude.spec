@@ -1,5 +1,5 @@
 Name:           crude
-Version:        1.8.1
+Version:        1.9.0
 Release:        1%{?dist}
 Summary:        CRUD-style command-line clients for sites without a public API
 License:        MIT
@@ -100,6 +100,35 @@ done
 /usr/lib/python*/site-packages/crude-*.dist-info/
 
 %changelog
+* Thu Dec 31 2026 Claude <noreply@anthropic.com> - 1.9.0-1
+- Every list says on stderr when it stops short of its last record, so that
+  its count is not read as a total, and --all reaches the end of every one.
+  --all is new on the ATDW, Skål, Wise, Facebook and Mautic lists, on
+  Sonas's catalogs and activity log, and on Xero's assets, projects, tasks,
+  time entries, project users, feed connections and statements. A --limit
+  above what the server answers at once is walked to as well.
+- crude-clover: orders list --since no longer loses orders. Past 10000 it
+  stopped, and the mark it saved for the next sync lay beyond the orders it
+  had not written.
+- crude-sonas: event leads counts every lead of a source. It counted only
+  those whose event is upcoming, which leaves out the enquiries with no date
+  yet.
+- crude-sonas: each connection declares the version of Sonas's web app that
+  Sonas is serving, as the web app does. Sonas had come to refuse every
+  write without it (<method>.outdatedClient). Untested against Sonas.
+- crude-sonas: new verb event set-source <eventId> --source <name|id>, the
+  lead source event leads counts by. activity list --json says
+  verified true or false on each entry. A call refused for coming too fast
+  is sent again after the wait Sonas names. A catalog list whose records do
+  not arrive, which is every one tried since July 2026, says what the
+  server did instead.
+- crude-xero: a token refresh is sent only once its result can be saved, so a
+  full disk or a read-only state directory no longer costs the refresh token
+  and a new consent. project-user list uses the path Xero documents,
+  ProjectsUsers.
+- crude-mautic: a form is found by its alias however many forms there are.
+  crude-deputy: a --limit above 500 is honoured.
+
 * Sat Nov 21 2026 Rivermill Webmaster <pt7535886@gmail.com> - 1.8.1-1
 - crude-sonas: each install presents its own device fingerprint to Sonas,
   minted on first use and kept as sonas_fingerprint in the state directory,
