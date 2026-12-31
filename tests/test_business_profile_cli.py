@@ -62,6 +62,9 @@ def _fake(monkeypatch):
     fake = FakeSession()
     monkeypatch.setattr(cli, "_session", lambda: fake)
     monkeypatch.setattr(cli, "default_location", lambda: "the-default")
+    # The Written column asks the config on disk for its timezone.
+    monkeypatch.setattr("crude_common.config.find_config", lambda: "config.toml")
+    monkeypatch.setattr("crude_common.config.read_config", lambda _p: {})
     return fake
 
 
